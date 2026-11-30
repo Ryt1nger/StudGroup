@@ -318,7 +318,11 @@ async def finish_public_group(db, group_id, code, token, *, group_uuid=None, wee
         return False
     now = datetime.now(UTC)
     if error is None:
-        if group_uuid is None or len(weeks) != 2:
+        if (
+            group_uuid is None
+            or len(weeks) != 2
+            or weeks[1].week_start != weeks[0].week_end + timedelta(days=1)
+        ):
             raise ValueError("unverified_public_coverage")
         if source.upstream_group_uuid and source.upstream_group_uuid != group_uuid:
             raise ValueError("source_mapping_changed")

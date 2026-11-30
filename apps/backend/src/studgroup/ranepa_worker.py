@@ -1418,7 +1418,9 @@ async def run_forever(settings: Settings):
                         status in {"idle", "paused"}
                         and settings.ranepa_public_scan_enabled
                         and not await active_run(engine)
-                        and (await read_intent(engine, "sdo", settings.ranepa_crawl_enabled)).enabled
+                        and (
+                            await read_intent(engine, "sdo", settings.ranepa_crawl_enabled)
+                        ).enabled
                     ):
                         public_status = await scan_public_once(engine, today)
                         if public_status != "idle":

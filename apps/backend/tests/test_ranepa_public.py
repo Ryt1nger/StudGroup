@@ -194,9 +194,7 @@ def test_public_group_slots_redact_every_variant_if_one_has_subgroup_marker():
 
 
 def test_public_complete_window_is_based_on_observed_dates_not_assumed_dates():
-    labels = (
-        "Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье"
-    )
+    labels = ("Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье")
     start = date(2026, 11, 30)
     days = [
         f"<h2>{day:%d.%m.%Y} {labels[day.weekday()]}</h2>"

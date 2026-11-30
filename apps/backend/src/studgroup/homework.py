@@ -592,7 +592,9 @@ async def lesson_subject(
             user = await user_id(db, authorization)
             hidden = await subgroups.hidden(db, group.id, user)
             calendar["lessons"] = subgroups.visible_lessons(calendar["lessons"], hidden)
-            personal = await personal_with_group_fallback(db, group.id, user, lesson_day, lesson_day)
+            personal = await personal_with_group_fallback(
+                db, group.id, user, lesson_day, lesson_day
+            )
             calendar = schedule_with_group_fallback(personal, calendar, group)
         lesson = next((item for item in calendar["lessons"] if item["id"] == lesson_id), None)
         if lesson is None:

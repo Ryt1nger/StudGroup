@@ -248,9 +248,7 @@ def test_public_queue_claim_is_exclusive_and_failure_keeps_snapshot(tmp_path):
                 db.add_all([group, user])
                 await db.flush()
                 db.add(
-                    Membership(
-                        group_id=group.id, user_id=user.id, role="student", status="active"
-                    )
+                    Membership(group_id=group.id, user_id=user.id, role="student", status="active")
                 )
                 await configure_source(db, group.id, CODE, INTERNAL_ID)
                 week = make_week()
