@@ -72,6 +72,8 @@ class Settings(BaseSettings):
     ranepa_crawl_enabled: bool = False
     # Keep existing deployments compatible until the schedule cutover.
     ranepa_lms_enrichment_enabled: bool = True
+    # Disabled until the public browser contract has passed the real-source canary.
+    ranepa_public_scan_enabled: bool = False
     ranepa_access_approved: bool = False
     ranepa_schedule_view_enabled: bool = False
     # Approved production launch; can be disabled immediately with the

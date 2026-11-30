@@ -2,9 +2,9 @@
 
 import json
 from datetime import UTC, datetime, timedelta
-from uuid import UUID
+from uuid import UUID, uuid4
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, select, text, update
 
 from studgroup.models import (
     Group,
@@ -14,9 +14,14 @@ from studgroup.models import (
     Membership,
     RanepaCrawlJob,
     RanepaPersonalSnapshot,
+    UrgentSDORun,
 )
 from studgroup.ranepa_schedule import WeekSnapshot, group_code, normalized
 from studgroup.subject_identity import subject_uuid
+
+PUBLIC_SCAN_LEASE = timedelta(minutes=3)
+PUBLIC_MIN_INTERVAL = timedelta(minutes=2)
+PUBLIC_ERROR_INTERVAL = timedelta(minutes=5)
 
 
 async def configure_source(db, group_id, code: str, upstream_uuid: UUID | None = None):
@@ -236,3 +241,97 @@ async def verified_public_period(db, group_id, start, end):
             and start.isoformat() <= row["day"] <= end.isoformat()
         )
     return rows, sorted(covered)
+
+
+async def claim_public_group(db, now=None):
+    """Claim the least recently attempted academic group under the LK claim fence."""
+    now = now or datetime.now(UTC)
+    if db.get_bind().dialect.name == "postgresql":
+        if not await db.scalar(text("SELECT pg_try_advisory_xact_lock(832610069)")):
+            return None
+    if await db.scalar(
+        select(GroupScheduleSource.group_id)
+        .where(GroupScheduleSource.scan_claimed_at >= now - PUBLIC_SCAN_LEASE)
+        .limit(1)
+    ):
+        return None
+    if await db.scalar(
+        select(RanepaCrawlJob.id)
+        .where(
+            RanepaCrawlJob.state == "running",
+            RanepaCrawlJob.claimed_at >= now - timedelta(hours=1),
+        )
+        .limit(1)
+    ):
+        return None
+    if await db.scalar(
+        select(UrgentSDORun.id)
+        .where(UrgentSDORun.state.in_(("requested", "initializing", "running")))
+        .limit(1)
+    ):
+        return None
+    row = (
+        await db.execute(
+            select(Group, GroupScheduleSource)
+            .outerjoin(GroupScheduleSource, GroupScheduleSource.group_id == Group.id)
+            .where(
+                Group.academic_group_code.is_not(None),
+                select(Membership.id)
+                .where(Membership.group_id == Group.id, Membership.status == "active")
+                .exists(),
+                (
+                    GroupScheduleSource.last_checked_at.is_(None)
+                    | (
+                        GroupScheduleSource.last_error.is_(None)
+                        & (GroupScheduleSource.last_checked_at <= now - PUBLIC_MIN_INTERVAL)
+                    )
+                    | (
+                        GroupScheduleSource.last_error.is_not(None)
+                        & (GroupScheduleSource.last_checked_at <= now - PUBLIC_ERROR_INTERVAL)
+                    )
+                ),
+            )
+            .order_by(GroupScheduleSource.last_checked_at.asc().nulls_first(), Group.id)
+            .limit(1)
+        )
+    ).first()
+    if row is None:
+        return None
+    group, source = row
+    if source is None:
+        source = await configure_source(db, group.id, group.academic_group_code)
+    token = uuid4()
+    source.scan_token = token
+    source.scan_claimed_at = now
+    await db.flush()
+    return group.id, group.academic_group_code, source.upstream_group_uuid, token
+
+
+async def finish_public_group(db, group_id, code, token, *, group_uuid=None, weeks=(), error=None):
+    """Publish all verified weeks atomically, or preserve the previous complete version."""
+    source = await db.get(GroupScheduleSource, group_id, with_for_update=True)
+    group = await db.get(Group, group_id)
+    if source is None or group is None or source.scan_token != token:
+        return False
+    if normalized(group.academic_group_code) != normalized(code):
+        return False
+    now = datetime.now(UTC)
+    if error is None:
+        if group_uuid is None or len(weeks) != 2:
+            raise ValueError("unverified_public_coverage")
+        if source.upstream_group_uuid and source.upstream_group_uuid != group_uuid:
+            raise ValueError("source_mapping_changed")
+        source.upstream_group_uuid = group_uuid
+        for week in weeks:
+            await remember_snapshot(
+                db, group_id, week, checked_at=now,
+                source_complete=True, expected_uuid=group_uuid,
+            )
+        source.sync_enabled = True
+    else:
+        source.last_error = error[:80]
+    source.last_checked_at = now
+    source.scan_claimed_at = None
+    source.scan_token = None
+    await db.flush()
+    return True

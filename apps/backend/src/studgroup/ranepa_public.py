@@ -10,7 +10,8 @@ from html import escape
 from urllib.parse import parse_qs, urlsplit
 from uuid import UUID
 
-from studgroup.ranepa_probe import SourceAccessError, _VisibleText, public_group_url
+from studgroup.ranepa_discovery import exact_code_match
+from studgroup.ranepa_probe import SCHEDULE_URL, SourceAccessError, _VisibleText, public_group_url
 from studgroup.ranepa_schedule import (
     ExternalLesson,
     WeekSnapshot,
@@ -246,6 +247,9 @@ async def read_public_browser(page, code: str, group_uuid: UUID, today: date):
     ):
         raise SourceAccessError("group_identity_not_confirmed")
     await page.wait_for_timeout(1500)
+    body = normalized(await page.locator("body").inner_text())
+    if any(marker in body for marker in ("captcha", "капча", "проверка, что вы не робот")):
+        raise SourceAccessError("captcha_required")
     await scroll_public_page(page)
     # Rendered text nodes preserve field boundaries while ignoring hidden
     # alternate cards, scripts and templates. Offscreen visible DOM is retained.
@@ -269,3 +273,55 @@ async def read_public_browser(page, code: str, group_uuid: UUID, today: date):
     if len(html.encode()) > 2_000_000:
         raise SourceAccessError("response_too_large")
     return verified_public_weeks(html, code, today)
+
+
+async def discover_public_group(page, code: str) -> UUID:
+    """Select an exact visible academic group, not a guessed UUID."""
+    await page.goto(SCHEDULE_URL, wait_until="domcontentloaded", timeout=25000)
+    await page.wait_for_timeout(1500)
+    body = normalized(await page.locator("body").inner_text())
+    if any(marker in body for marker in ("captcha", "капча", "проверка, что вы не робот")):
+        raise SourceAccessError("captcha_required")
+    tab = page.get_by_text("Академ. группы", exact=False).first
+    if await tab.is_visible():
+        await tab.click(timeout=3000)
+    for selector in (
+        'input[placeholder*="групп" i]',
+        'input[role="combobox"]',
+        'input[type="search"]',
+        'input[autocomplete="off"]',
+    ):
+        controls = page.locator(selector)
+        for index in range(min(await controls.count(), 8)):
+            control = controls.nth(index)
+            if not await control.is_visible():
+                continue
+            await control.fill(code, timeout=3000)
+            await page.wait_for_timeout(1200)
+            options = page.get_by_role("option")
+            matches = []
+            for n in range(min(await options.count(), 50)):
+                option = options.nth(n)
+                if await option.is_visible() and exact_code_match(await option.inner_text(), code):
+                    matches.append(option)
+            if len(matches) > 1:
+                raise SourceAccessError("ambiguous_group")
+            if len(matches) != 1:
+                continue
+            await matches[0].click(timeout=3000)
+            submit = page.get_by_role("button", name="Смотреть расписание")
+            if await submit.is_visible():
+                await submit.click(timeout=3000)
+            await page.wait_for_timeout(1500)
+            url = urlsplit(page.url)
+            params = parse_qs(url.query)
+            if url.hostname != "my.ranepa.ru" or params.get("by") != ["agroup"]:
+                raise SourceAccessError("group_identity_not_confirmed")
+            values = params.get("f", [])
+            if len(values) != 1:
+                raise SourceAccessError("group_identity_not_confirmed")
+            try:
+                return UUID(values[0])
+            except ValueError:
+                raise SourceAccessError("group_identity_not_confirmed") from None
+    raise SourceAccessError("group_not_found")

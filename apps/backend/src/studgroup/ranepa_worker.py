@@ -70,10 +70,13 @@ from studgroup.ranepa_login import normalize_sdo_login
 from studgroup.ranepa_manual_captcha import offer_manual_captcha
 from studgroup.ranepa_materialization import materialize_verified_facts
 from studgroup.ranepa_personal import enrich_personal_links, remember_personal
+from studgroup.ranepa_probe import SourceAccessError
 from studgroup.ranepa_proxy import current_proxy_url, playwright_proxy_settings
+from studgroup.ranepa_public import discover_public_group, read_public_browser
 from studgroup.ranepa_retention import prune_expired_schedule
 from studgroup.ranepa_rotate import _read_original_halves, solve_rotating_halves
 from studgroup.ranepa_schedule import WeekSnapshot
+from studgroup.ranepa_storage import claim_public_group, finish_public_group
 from studgroup.ranepa_worker_health import heartbeat
 from studgroup.urgent_sdo import (
     active_run,
@@ -1303,6 +1306,50 @@ def autonomous_captcha_budget(settings: Settings):
     return CaptchaBudget(None)
 
 
+async def scan_public_once(engine, today):
+    """One public group browser operation, mutually exclusive with an LK lease."""
+    async with AsyncSession(engine) as db:
+        target = await claim_public_group(db)
+        await db.commit()
+    if target is None:
+        return "idle"
+    group_id, code, group_uuid, token = target
+    error = None
+    weeks = ()
+    try:
+        async with asyncio.timeout(90), async_playwright() as playwright:
+            browser = await playwright.chromium.launch(headless=True)
+            try:
+                proxy = current_proxy_url()
+                context = await browser.new_context(
+                    locale="ru-RU",
+                    timezone_id="Europe/Moscow",
+                    **({"proxy": playwright_proxy_settings(proxy)} if proxy else {}),
+                )
+                page = await context.new_page()
+                if group_uuid is None:
+                    group_uuid = await discover_public_group(page, code)
+                weeks = await read_public_browser(page, code, group_uuid, today)
+            finally:
+                await browser.close()
+    except SourceAccessError as failure:
+        error = str(failure)
+    except (TimeoutError, PlaywrightError):
+        error = "source_unavailable"
+    except Exception:  # noqa: BLE001 -- never publish an unverified result or raw exception
+        error = "public_internal"
+    async with AsyncSession(engine) as db:
+        try:
+            finished = await finish_public_group(
+                db, group_id, code, token, group_uuid=group_uuid, weeks=weeks, error=error
+            )
+            await db.commit()
+        except Exception:  # noqa: BLE001 -- incomplete transaction must not publish
+            await db.rollback()
+            return "public_failed"
+    return "public_updated" if finished and error is None else "public_failed"
+
+
 async def run_forever(settings: Settings):
     warn_if_unconfigured(settings)
     captcha_budget = autonomous_captcha_budget(settings)
@@ -1365,6 +1412,14 @@ async def run_forever(settings: Settings):
                         engine, settings, today, captcha_budget=captcha_budget
                     )
                     await finalize_urgent(engine, settings)
+                    # LK owns the browser while its queue has due accounts. Public
+                    # work happens only at an idle safe point of the same worker.
+                    if (
+                        status == "idle"
+                        and settings.ranepa_public_scan_enabled
+                        and not await active_run(engine)
+                    ):
+                        status = await scan_public_once(engine, today)
                     heartbeat()
                     if status == "paused":
                         await gate.failed(generation, "captcha_guard_paused")
