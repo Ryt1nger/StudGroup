@@ -14,7 +14,7 @@ from studgroup.models import Group, RanepaCrawlJob, UserProfile
 from studgroup.profile import current
 from studgroup.ranepa_crawl_jobs import REFRESH, enqueue_week
 from studgroup.ranepa_crawl_plan import CrawlCandidate
-from studgroup.ranepa_personal import personal_with_group_fallback
+from studgroup.ranepa_personal import personal_student_rows, personal_with_group_fallback
 
 router = APIRouter(prefix="/v1")
 
@@ -32,6 +32,12 @@ async def my_ranepa_schedule(
         response = await personal_with_group_fallback(db, group.id, user.id, start, end)
     except ValueError:
         raise ApiError("invalid_request", "Выберите период до 32 дней", 422) from None
+    response["lessons"] = [
+        {key: value for key, value in row.items()
+         if key not in {"personal_verified", "choice_generic", "choice_slot"}}
+        for row in personal_student_rows(response)
+    ]
+    response.pop("choice_subjects", None)
     profile = await db.get(UserProfile, user.id)
     response["account_connected"] = bool(
         profile and profile.sdu_credential_id and group.academic_group_code

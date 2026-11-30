@@ -389,7 +389,7 @@ def test_group_fallback_never_gives_another_subgroups_lesson(tmp_path):
                 )
                 assert result["fallback_used"] is True and result["complete"] is False
                 assert {(row["subject"], row["teacher"]) for row in result["lessons"]} == {
-                    ("Иностранный язык", "Teacher A"),
+                    ("Иностранный язык", None),
                     ("История России", "Common"),
                 }
                 assert all(row["online_url"] is None for row in result["lessons"])
@@ -501,8 +501,8 @@ def test_one_verified_peer_shares_common_lessons_but_respects_dynamic_subject_su
                 await db.commit()
                 expectations = (
                     (users[1], {"Лабораторный практикум", "Общий предмет"}),
-                    (users[2], {"Общий предмет"}),
-                    (users[3], {"Общий предмет"}),
+                    (users[2], {"Лабораторный практикум", "Общий предмет"}),
+                    (users[3], {"Лабораторный практикум", "Общий предмет"}),
                 )
                 for target, subjects in expectations:
                     result = await personal_with_group_fallback(
@@ -1050,3 +1050,55 @@ def test_last_confirmed_moodle_meeting_survives_missing_course_link_listing():
     }
     confirmed = {_sdo_cache_key(row): {"online_url": url, "link_course_url": course}}
     assert _display_link_from_candidates(row, {}, confirmed) == url
+
+
+@pytest.mark.parametrize("subject, configured", [
+    ("Элективные дисциплины по физической культуре и спорту", []),
+    ("Лабораторный практикум", ["Лабораторный практикум"]),
+    ("Дисциплина по выбору", []),
+])
+@pytest.mark.parametrize("connected", [True, False])
+def test_choice_schedule_one_card_only_from_own_verified_lk(subject, configured, connected):
+    group = SimpleNamespace(timezone="Europe/Moscow", first_week_anchor=None)
+    def row(teacher, room, verified=False):
+        return {
+            "day": "2026-12-01", "starts": "10:40:00", "ends": "12:00:00",
+            "subject": subject, "teacher": teacher, "room": room,
+            "stream_label": teacher, "online_url": None, "course_url": None,
+            "personal_verified": verified, "source_scope": None if verified else "common",
+        }
+    personal = {
+        "start": date(2026, 11, 30), "end": date(2026, 12, 6), "complete": True,
+        "choice_subjects": configured,
+        "lessons": [row("Футбол", "Стадион", connected), row("Плавание", "Бассейн"),
+                    row("Волейбол", "Зал")],
+    }
+    published = {"week_state": "ready", "selected_week": None, "lessons": [{
+        "id": "editor:choice", "subject": subject, "teacher": "Чужой преподаватель",
+        "location": "Чужая аудитория", "starts_at": "2026-12-01T10:40:00+03:00",
+        "ends_at": "2026-12-01T12:00:00+03:00", "status": "scheduled", "online_url": None,
+    }]}
+    for result in (schedule_projection(personal, group), schedule_with_group_fallback(personal, published, group)):
+        assert len(result["lessons"]) == 1
+        lesson = result["lessons"][0]
+        assert lesson["teacher"] == ("Футбол" if connected else None)
+        assert lesson["location"] == ("Стадион" if connected else None)
+        assert lesson["online_url"] is None
+        assert lesson["starts_at"].endswith("10:40:00+03:00")
+
+
+def test_physical_room_does_not_inherit_old_online_link():
+    group = SimpleNamespace(timezone="Europe/Moscow", first_week_anchor=None)
+    personal = {"start": date(2026, 11, 30), "end": date(2026, 12, 6), "complete": True,
+                "lessons": [{"day": "2026-11-30", "starts": "09:00:00", "ends": "10:20:00",
+                             "subject": "Культура личности и общества", "teacher": "Иванов",
+                             "room": "Зеленый зал", "online_url": None}]}
+    published = {"week_state": "ready", "selected_week": None, "lessons": [{
+        "id": "editor:1", "subject": "Культура личности и общества", "teacher": "Иванов",
+        "location": "Зеленый зал", "starts_at": "2026-11-30T09:00:00+03:00",
+        "ends_at": "2026-11-30T10:20:00+03:00", "status": "scheduled",
+        "online_url": "https://example.org/meeting",
+    }]}
+    lesson = schedule_with_group_fallback(personal, published, group)["lessons"][0]
+    assert lesson["location"] == "Зеленый зал"
+    assert lesson["online_url"] is None

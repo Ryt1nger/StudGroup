@@ -18,7 +18,7 @@ from studgroup.models import (
     RanepaPersonalSnapshot,
     SubjectSplit,
 )
-from studgroup.ranepa_personal import _safe_course, _safe_link, _split_for_ranepa_subject
+from studgroup.ranepa_personal import _safe_course, _safe_link, _split_for_ranepa_subject, is_choice_subject
 from studgroup.ranepa_schedule import (
     has_unverified_subgroup_hint,
     normalized,
@@ -155,6 +155,21 @@ async def materialize_verified_facts(db, group_id, source_user_id, week_start, *
         if not week_start <= datetime.fromisoformat(row["day"]).date() <= source.week_end:
             raise ValueError("source_lesson_outside_week")
         split = _split_for_ranepa_subject(splits, row["subject"])
+        if is_choice_subject(row["subject"]):
+            # Elective directions are never common facts. Only the time and
+            # subject may be copied to another account.
+            generic = dict(row)
+            for field in ("teacher", "room", "subgroup_hint", "lesson_type", "online_url", "course_url", "link_state"):
+                generic[field] = None
+            generic["choice_generic"] = True
+            generic["cancelled"] = False
+            if not row.get("cancelled"):
+                prepared.append((None, _shared_row(
+                    generic, scope="common", source_user_id=source_user_id,
+                    week_start=week_start, source_snapshot_id=source.source_digest,
+                    source_checked_at=source_at, materialized_at=now,
+                )))
+            continue
         if split is None:
             if has_unverified_subgroup_hint(row.get("subgroup_hint")):
                 continue
