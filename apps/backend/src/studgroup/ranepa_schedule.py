@@ -66,6 +66,7 @@ class ExternalLesson:
     subgroup_hint: str | None = None
     upstream_id: str | None = None
     cancelled: bool = False
+    choice_generic: bool = False
 
     def __post_init__(self):
         if self.ends <= self.starts:
@@ -101,6 +102,7 @@ class ExternalLesson:
             normalized(self.lesson_type),
             normalized(self.subgroup_hint),
             self.cancelled,
+            self.choice_generic,
         )
 
 

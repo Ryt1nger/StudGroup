@@ -15,7 +15,12 @@ depends_on = None
 
 def upgrade() -> None:
     op.add_column("memberships", sa.Column("ranepa_choice_memory", sa.Text(), nullable=True))
+    op.add_column(
+        "group_schedule_snapshots",
+        sa.Column("source_complete", sa.Boolean(), nullable=False, server_default=sa.false()),
+    )
 
 
 def downgrade() -> None:
+    op.drop_column("group_schedule_snapshots", "source_complete")
     op.drop_column("memberships", "ranepa_choice_memory")

@@ -1,7 +1,7 @@
 """Isolated RANEPA source setup and validated snapshots, never live schedule writes."""
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from sqlalchemy import delete, select, update
@@ -90,6 +90,7 @@ def encode_rows(snapshot: WeekSnapshot) -> str:
                 "subgroup_hint": item.subgroup_hint,
                 "upstream_id": item.upstream_id,
                 "cancelled": item.cancelled,
+                **({"choice_generic": True} if item.choice_generic else {}),
             }
         )
     rows.sort(
@@ -104,10 +105,13 @@ def encode_rows(snapshot: WeekSnapshot) -> str:
     return json.dumps(rows, ensure_ascii=False, separators=(",", ":"))
 
 
-async def remember_snapshot(db, group_id, snapshot: WeekSnapshot, *, checked_at=None):
-    """Persist only complete, identity-verified source data in read-only storage.
+async def remember_snapshot(
+    db, group_id, snapshot: WeekSnapshot, *, checked_at=None, source_complete=False, expected_uuid=None
+):
+    """Store a source snapshot; previews cannot become authoritative implicitly.
 
     This function intentionally cannot mutate SchedulePattern or send notifications.
+    Complete coverage requires a separate verified browser read.
     """
     checked_at = checked_at or datetime.now(UTC)
     source = await db.scalar(
@@ -117,6 +121,10 @@ async def remember_snapshot(db, group_id, snapshot: WeekSnapshot, *, checked_at=
     )
     if source is None or source.upstream_group_uuid is None:
         raise ValueError("unverified_group_mapping")
+    if expected_uuid is not None and source.upstream_group_uuid != expected_uuid:
+        raise ValueError("source_mapping_changed")
+    if source_complete and expected_uuid is None:
+        raise ValueError("source_mapping_proof_required")
     group = await db.get(Group, group_id)
     if group is None or not group.academic_group_code:
         raise ValueError("missing_group_code")
@@ -125,7 +133,7 @@ async def remember_snapshot(db, group_id, snapshot: WeekSnapshot, *, checked_at=
     if snapshot.week_start.weekday() != 0 or (snapshot.week_end - snapshot.week_start).days != 6:
         raise ValueError("invalid_week_coverage")
     # Zero rows can mean a broken source, not an empty university week.
-    if not snapshot.indexed():
+    if not snapshot.indexed() and not source_complete:
         raise ValueError("empty_source_requires_review")
     names = {}
     for row in snapshot.indexed().values():
@@ -134,6 +142,13 @@ async def remember_snapshot(db, group_id, snapshot: WeekSnapshot, *, checked_at=
             raise ValueError("invalid_official_subject")
         names.setdefault(name.casefold(), name)
     existing = await db.get(GroupScheduleSnapshot, (group_id, snapshot.week_start))
+    if existing is not None:
+        previous = existing.checked_at
+        if previous.tzinfo is None:
+            previous = previous.replace(tzinfo=UTC)
+        current = checked_at if checked_at.tzinfo else checked_at.replace(tzinfo=UTC)
+        if previous > current or (existing.source_complete and not source_complete):
+            return "ignored"
     fingerprint = snapshot.digest()
     if existing is None:
         existing = GroupScheduleSnapshot(
@@ -143,6 +158,7 @@ async def remember_snapshot(db, group_id, snapshot: WeekSnapshot, *, checked_at=
             data_digest=fingerprint,
             rows_json=encode_rows(snapshot),
             checked_at=checked_at,
+            source_complete=source_complete,
         )
         db.add(existing)
         status = "new"
@@ -152,6 +168,7 @@ async def remember_snapshot(db, group_id, snapshot: WeekSnapshot, *, checked_at=
         existing.data_digest = fingerprint
         existing.rows_json = encode_rows(snapshot)
         existing.checked_at = checked_at
+        existing.source_complete = source_complete
     source.last_checked_at = checked_at
     source.last_success_at = checked_at
     source.last_error = None
@@ -173,3 +190,34 @@ async def remember_snapshot(db, group_id, snapshot: WeekSnapshot, *, checked_at=
             subject.checked_at = checked_at
     await db.flush()
     return status
+
+
+async def verified_public_period(db, group_id, start, end):
+    """Return date coverage only from enabled and independently verified snapshots."""
+    source = await db.get(GroupScheduleSource, group_id)
+    if source is None or not source.sync_enabled or not source.upstream_group_uuid:
+        return [], []
+    snapshots = (
+        await db.scalars(
+            select(GroupScheduleSnapshot).where(
+                GroupScheduleSnapshot.group_id == group_id,
+                GroupScheduleSnapshot.source_complete.is_(True),
+                GroupScheduleSnapshot.week_start <= end,
+                GroupScheduleSnapshot.week_end >= start,
+            )
+        )
+    ).all()
+    rows = []
+    covered = set()
+    for snapshot in snapshots:
+        cursor = max(start, snapshot.week_start)
+        while cursor <= min(end, snapshot.week_end):
+            covered.add(cursor.isoformat())
+            cursor += timedelta(days=1)
+        rows.extend(
+            row
+            for row in json.loads(snapshot.rows_json)
+            if snapshot.week_start.isoformat() <= row["day"] <= snapshot.week_end.isoformat()
+            and start.isoformat() <= row["day"] <= end.isoformat()
+        )
+    return rows, sorted(covered)

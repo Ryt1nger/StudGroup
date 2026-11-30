@@ -65,7 +65,7 @@ class GroupScheduleSource(Base):
 
 
 class GroupScheduleSnapshot(Base):
-    """An isolated university schedule snapshot; never directly projected into live lessons."""
+    """A public group snapshot; only proven complete coverage may be projected."""
 
     __tablename__ = "group_schedule_snapshots"
     group_id: Mapped[uuid.UUID] = mapped_column(
@@ -76,6 +76,7 @@ class GroupScheduleSnapshot(Base):
     data_digest: Mapped[str] = mapped_column(String(64))
     rows_json: Mapped[str] = mapped_column(Text)
     checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    source_complete: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
 
 
 class GroupOfficialSubject(Base):

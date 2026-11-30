@@ -34,7 +34,7 @@ from studgroup.ranepa_schedule import (
     is_choice_subject,
     normalized,
 )
-from studgroup.ranepa_storage import encode_rows
+from studgroup.ranepa_storage import encode_rows, verified_public_period
 from studgroup.subject_identity import match_key, subject_uuid
 
 # RANEPA uses broader official labels than the subgroup setup shown to students. Keep these
@@ -986,6 +986,13 @@ async def personal_period(db, group_id, user_id, start: date, end: date):
 
 
 async def personal_with_group_fallback(db, group_id, user_id, start: date, end: date):
+    """One read projection: authoritative public coverage, then LK for the rest."""
+    personal = await _personal_with_group_fallback(db, group_id, user_id, start, end)
+    rows, covered = await verified_public_period(db, group_id, start, end)
+    return overlay_verified_public(personal, rows, covered)
+
+
+async def _personal_with_group_fallback(db, group_id, user_id, start: date, end: date):
     """Fill missing weeks only from peers with confirmed compatible subgroups."""
     result = await personal_period(db, group_id, user_id, start, end)
     if result["complete"]:
@@ -1234,6 +1241,7 @@ def schedule_projection(personal, group, *, additional=(), keep_choice=False):
                 if _physical_location(row.get("room"))
                 else row.get("course_url"),
                 "status": "cancelled" if row.get("cancelled") else "scheduled",
+                **({"schedule_source": row["schedule_source"]} if row.get("schedule_source") else {}),
                 **({"choice_slot": True} if keep_choice and row.get("choice_slot") else {}),
             }
         )
@@ -1273,7 +1281,13 @@ def schedule_with_group_fallback(personal, published, group):
             "cancelled": row.get("status") == "cancelled",
         }
 
-    published_rows = [dict(row) for row in published["lessons"]]
+    public_dates = set(personal.get("public_covered_dates", ()))
+    published_rows = [
+        dict(row)
+        for row in published["lessons"]
+        if datetime.fromisoformat(row["starts_at"]).astimezone(zone).date().isoformat()
+        not in public_dates
+    ]
     additional = [raw(row) for row in published_rows]
     personal_view = schedule_projection(personal, group, additional=additional, keep_choice=True)
     choice_keys = {

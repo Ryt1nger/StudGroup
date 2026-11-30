@@ -83,6 +83,7 @@ def public_group_slots(snapshot: WeekSnapshot) -> WeekSnapshot:
             ends=row.ends,
             subject=old.subject if old else row.subject,
             cancelled=row.cancelled and (old is None or old.cancelled),
+            choice_generic=True,
         )
     return WeekSnapshot(
         snapshot.group_code,

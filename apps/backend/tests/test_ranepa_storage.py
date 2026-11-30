@@ -18,7 +18,7 @@ from studgroup.models import (
     SchedulePattern,
 )
 from studgroup.ranepa_schedule import ExternalLesson, WeekSnapshot
-from studgroup.ranepa_storage import configure_source, remember_snapshot
+from studgroup.ranepa_storage import configure_source, remember_snapshot, verified_public_period
 
 CODE = "Э-ОБ-385-04-26-02"
 INTERNAL_ID = UUID("00000000-0000-4000-8000-000000000001")
@@ -182,6 +182,44 @@ def test_official_subjects_collapse_obvious_repeats_across_lessons(tmp_path):
                     "Математический анализ",
                 ]
                 assert len({row.subject_id for row in rows}) == 2
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_public_projection_requires_opt_in_and_verified_coverage(tmp_path):
+    async def scenario():
+        engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/coverage.db")
+        try:
+            async with engine.begin() as connection:
+                await connection.run_sync(Base.metadata.create_all)
+            async with AsyncSession(engine) as db:
+                group = Group(
+                    id=uuid4(), telegram_chat_id=-96010, name="Test", timezone="Europe/Moscow"
+                )
+                db.add(group)
+                await db.flush()
+                source = await configure_source(db, group.id, CODE, INTERNAL_ID)
+                week = make_week()
+                await remember_snapshot(db, group.id, week)
+                source.sync_enabled = True
+                await db.flush()
+                assert await verified_public_period(
+                    db, group.id, week.week_start, week.week_end
+                ) == ([], [])
+                await remember_snapshot(
+                    db, group.id, week, source_complete=True, expected_uuid=INTERNAL_ID
+                )
+                rows, covered = await verified_public_period(
+                    db, group.id, week.week_start, week.week_end
+                )
+                assert len(rows) == 1 and len(covered) == 7
+                source.sync_enabled = False
+                await db.flush()
+                assert await verified_public_period(
+                    db, group.id, week.week_start, week.week_end
+                ) == ([], [])
         finally:
             await engine.dispose()
 
