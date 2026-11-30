@@ -33,8 +33,11 @@ async def my_ranepa_schedule(
     except ValueError:
         raise ApiError("invalid_request", "Выберите период до 32 дней", 422) from None
     response["lessons"] = [
-        {key: value for key, value in row.items()
-         if key not in {"personal_verified", "choice_generic", "choice_slot"}}
+        {
+            key: value
+            for key, value in row.items()
+            if key not in {"personal_verified", "choice_generic", "choice_slot"}
+        }
         for row in personal_student_rows(response)
     ]
     response.pop("choice_subjects", None)

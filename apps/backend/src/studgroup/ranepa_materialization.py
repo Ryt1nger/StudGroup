@@ -164,16 +164,33 @@ async def materialize_verified_facts(db, group_id, source_user_id, week_start, *
             # Elective directions are never common facts. Only the time and
             # subject may be copied to another account.
             generic = dict(row)
-            for field in ("teacher", "room", "subgroup_hint", "lesson_type", "online_url", "course_url", "link_state"):
+            for field in (
+                "teacher",
+                "room",
+                "subgroup_hint",
+                "lesson_type",
+                "online_url",
+                "course_url",
+                "link_state",
+            ):
                 generic[field] = None
             generic["choice_generic"] = True
             generic["cancelled"] = False
             if not row.get("cancelled"):
-                prepared.append((None, _shared_row(
-                    generic, scope="common", source_user_id=source_user_id,
-                    week_start=week_start, source_snapshot_id=source.source_digest,
-                    source_checked_at=source_at, materialized_at=now,
-                )))
+                prepared.append(
+                    (
+                        None,
+                        _shared_row(
+                            generic,
+                            scope="common",
+                            source_user_id=source_user_id,
+                            week_start=week_start,
+                            source_snapshot_id=source.source_digest,
+                            source_checked_at=source_at,
+                            materialized_at=now,
+                        ),
+                    )
+                )
             continue
         if split is None:
             if has_unverified_subgroup_hint(row.get("subgroup_hint")):
