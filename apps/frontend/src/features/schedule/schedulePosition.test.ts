@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { LessonOccurrence } from '@studgroup/shared-types';
-import { lessonAt, positionSchedule, scheduleExpansions, scheduleY } from './schedulePosition';
+import { lessonAt, positionSchedule, scheduleCardLayout, scheduleExpansions, scheduleY } from './schedulePosition';
 
 const occurrence = (starts_at: string, ends_at: string) =>
   ({ starts_at, ends_at }) as LessonOccurrence;
@@ -32,6 +32,33 @@ describe('schedule positioning', () => {
     expect(firstEnd - firstStart).toBeGreaterThanOrEqual(89);
     expect(scheduleY(150, 64, expanded)).toBeGreaterThanOrEqual(firstStart + 85 + 4);
     expect(scheduleY(240, 64, expanded)).toBeGreaterThan((240 * 64) / 60);
+  });
+
+  it('stacks three simultaneous electives and leaves room for the following lesson', () => {
+    const cards = [
+      { startMinute: 160, endMinute: 240, height: 110 },
+      { startMinute: 160, endMinute: 240, height: 95 },
+      { startMinute: 160, endMinute: 240, height: 125 },
+      { startMinute: 260, endMinute: 340, height: 70 },
+    ];
+    const layout = scheduleCardLayout(cards, 64);
+    const tops = cards.map((card, i) => scheduleY(card.startMinute, 64, layout.expansions) + layout.offsets[i]!);
+    expect(layout.offsets.slice(0, 3)).toEqual([0, 114, 213]);
+    expect(layout.expansions).toHaveLength(1);
+    cards.slice(0, -1).forEach((card, i) => expect(tops[i + 1]!).toBeGreaterThanOrEqual(tops[i]! + card.height + 4 - 0.00001));
+  });
+
+  it('handles transitively overlapping lessons without shifting the preceding hours', () => {
+    const cards = [
+      { startMinute: 100, endMinute: 180, height: 90 },
+      { startMinute: 150, endMinute: 220, height: 85 },
+      { startMinute: 200, endMinute: 250, height: 80 },
+      { startMinute: 250, endMinute: 300, height: 50 },
+    ];
+    const layout = scheduleCardLayout(cards, 64);
+    const tops = cards.map((card, i) => scheduleY(card.startMinute, 64, layout.expansions) + layout.offsets[i]!);
+    expect(scheduleY(90, 64, layout.expansions)).toBe(96);
+    cards.slice(0, -1).forEach((card, i) => expect(tops[i + 1]!).toBeGreaterThanOrEqual(tops[i]! + card.height + 4 - 0.00001));
   });
 
   it('detects when the live line crosses a lesson card', () => {
