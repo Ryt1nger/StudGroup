@@ -243,7 +243,6 @@ async def schedule(
     _, member = await active_membership(db, authorization)
     hidden = await subgroups.hidden(db, group.id, member.user_id)
     published = await schedule_data(start, end, group, db)
-    published["lessons"] = subgroups.visible_lessons(published["lessons"], hidden)
     if request.app.state.settings.ranepa_schedule_view_enabled and group.academic_group_code:
         from studgroup.profile import current
         from studgroup.ranepa_personal import (
@@ -261,6 +260,7 @@ async def schedule(
         # lessons are subgroup-matched before projection and never include
         # another student's private SDO link or course URL.
     else:
+        published["lessons"] = subgroups.visible_lessons(published["lessons"], hidden)
         result = published
     return result
 

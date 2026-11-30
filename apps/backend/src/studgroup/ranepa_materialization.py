@@ -22,6 +22,7 @@ from studgroup.ranepa_personal import (
     _safe_course,
     _safe_link,
     _split_for_ranepa_subject,
+    explicit_choice_hint,
     is_choice_subject,
 )
 from studgroup.ranepa_schedule import (
@@ -160,46 +161,63 @@ async def materialize_verified_facts(db, group_id, source_user_id, week_start, *
         if not week_start <= datetime.fromisoformat(row["day"]).date() <= source.week_end:
             raise ValueError("source_lesson_outside_week")
         split = _split_for_ranepa_subject(splits, row["subject"])
-        if is_choice_subject(row["subject"]):
-            # Elective directions are never common facts. Only the time and
-            # subject may be copied to another account.
-            generic = dict(row)
-            for field in (
-                "teacher",
-                "room",
-                "subgroup_hint",
-                "lesson_type",
-                "online_url",
-                "course_url",
-                "link_state",
+        if (
+            split is not None
+            or is_choice_subject(row["subject"])
+            or explicit_choice_hint(row.get("subgroup_hint"))
+        ):
+            # A peer can establish that a choice slot exists, but not the
+            # recipient's personal teacher, room, direction or meeting link.
+            if row.get("cancelled"):
+                continue
+            generic = {
+                "day": row["day"],
+                "starts": row["starts"],
+                "ends": row["ends"],
+                "subject": row["subject"],
+                "teacher": None,
+                "room": None,
+                "subgroup_hint": None,
+                "lesson_type": None,
+                "online_url": None,
+                "course_url": None,
+                "link_state": None,
+                "choice_generic": True,
+                "cancelled": False,
+            }
+            if (
+                split is not None
+                and split.id in source_choices
+                and not subgroup_choice_changed_since_check(
+                    choice_updated.get((source_member_id, split.id)), source.checked_at
+                )
             ):
-                generic[field] = None
-            generic["choice_generic"] = True
-            generic["cancelled"] = False
-            if not row.get("cancelled"):
+                # Keep the existing subgroup coverage proof, but never copy
+                # another account's details. Matching recipients receive this
+                # variant first; the generic occurrence below deduplicates.
                 prepared.append(
                     (
-                        None,
-                        _shared_row(
-                            generic,
-                            scope="common",
-                            source_user_id=source_user_id,
-                            week_start=week_start,
-                            source_snapshot_id=source.source_digest,
-                            source_checked_at=source_at,
-                            materialized_at=now,
-                        ),
+                        split.id,
+                        {
+                            **_shared_row(
+                                generic,
+                                scope="subgroup",
+                                source_user_id=source_user_id,
+                                week_start=week_start,
+                                source_snapshot_id=source.source_digest,
+                                source_checked_at=source_at,
+                                materialized_at=now,
+                            ),
+                            "source_split_id": str(split.id),
+                            "source_subgroup_id": str(source_choices[split.id]),
+                        },
                     )
                 )
-            continue
-        if split is None:
-            if has_unverified_subgroup_hint(row.get("subgroup_hint")):
-                continue
             prepared.append(
                 (
                     None,
                     _shared_row(
-                        row,
+                        generic,
                         scope="common",
                         source_user_id=source_user_id,
                         week_start=week_start,
@@ -209,27 +227,23 @@ async def materialize_verified_facts(db, group_id, source_user_id, week_start, *
                     ),
                 )
             )
-        elif split.id in source_choices and not subgroup_choice_changed_since_check(
-            choice_updated.get((source_member_id, split.id)), source.checked_at
-        ):
-            prepared.append(
-                (
-                    split.id,
-                    {
-                        **_shared_row(
-                            row,
-                            scope="subgroup",
-                            source_user_id=source_user_id,
-                            week_start=week_start,
-                            source_snapshot_id=source.source_digest,
-                            source_checked_at=source_at,
-                            materialized_at=now,
-                        ),
-                        "source_split_id": str(split.id),
-                        "source_subgroup_id": str(source_choices[split.id]),
-                    },
-                )
+            continue
+        if has_unverified_subgroup_hint(row.get("subgroup_hint")):
+            continue
+        prepared.append(
+            (
+                None,
+                _shared_row(
+                    row,
+                    scope="common",
+                    source_user_id=source_user_id,
+                    week_start=week_start,
+                    source_snapshot_id=source.source_digest,
+                    source_checked_at=source_at,
+                    materialized_at=now,
+                ),
             )
+        )
 
     updated_users = 0
     inserted_lessons = 0
@@ -302,7 +316,10 @@ async def materialize_verified_facts(db, group_id, source_user_id, week_start, *
         )
         # If a complete source contains only unverified subgroup hints or is
         # empty, it cannot prove fresh coverage for a compatible account.
-        has_evidence = own_count > 0 and bool(eligible)
+        has_evidence = own_count > 0 and any(
+            row["source_scope"] == "subgroup" or not row.get("choice_generic")
+            for row in eligible
+        )
         if receipt is not None and not has_evidence:
             await db.delete(receipt)
         if not (retired or eligible or receipt is not None or has_evidence):
@@ -337,7 +354,10 @@ async def materialize_verified_facts(db, group_id, source_user_id, week_start, *
             receipt.applied_at = now_dt
             receipt.coverage_json = json.dumps(
                 {
-                    "common": any(split_id is None for split_id, _ in prepared),
+                    "common": any(
+                        split_id is None and not row.get("choice_generic")
+                        for split_id, row in prepared
+                    ),
                     "subgroups": covered_subgroups,
                 },
                 separators=(",", ":"),

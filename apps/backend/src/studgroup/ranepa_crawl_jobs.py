@@ -18,6 +18,7 @@ from studgroup.models import (
     SubjectSplit,
     UrgentSDORun,
     UrgentSDOTarget,
+    UserProfile,
 )
 from studgroup.ranepa_crawl_plan import CrawlCandidate, fair_crawl_order
 from studgroup.ranepa_schedule import subgroup_choice_changed_since_check
@@ -211,6 +212,15 @@ async def _coverage_satisfied(db, candidate: RanepaCrawlJob, now: datetime) -> b
     )
     if target is None:
         return False
+    profile = await db.get(UserProfile, candidate.user_id)
+    if profile and (profile.sdu_credential_id or profile.sdu_password_encrypted):
+        # Peer coverage is not personal LK verification. A connected account
+        # must receive its own scan rather than remain covered indefinitely.
+        checked = target.checked_at
+        if checked.tzinfo is None:
+            checked = checked.replace(tzinfo=UTC)
+        if not target.identity_verified or not target.source_complete or checked < now - REFRESH:
+            return False
     splits = (
         await db.scalars(select(SubjectSplit).where(SubjectSplit.group_id == candidate.group_id))
     ).all()

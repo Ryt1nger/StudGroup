@@ -64,6 +64,14 @@ def is_choice_subject(subject):
     )
 
 
+def explicit_choice_hint(value):
+    """An explicit subgroup/stream label, rather than a whole-group course code."""
+    return bool(
+        re.search(r"\bподгрупп\w*|\bпоток\s+[\w-]+", normalized(value))
+        and has_unverified_subgroup_hint(value)
+    )
+
+
 def _choice_name(subject, configured):
     key = match_key(subject)
     for name in configured:
@@ -79,10 +87,7 @@ def _choice_known(row, configured):
         is_choice_subject(subject)
         or any(_choice_name(subject, configured) == match_key(name) for name in configured)
         or bool(row.get("source_split_id") or row.get("subgroup_id") or row.get("choice_generic"))
-        or bool(
-            re.search(r"\bподгрупп\w*|\bпоток\s+[\w-]+", normalized(row.get("stream_label")))
-            and has_unverified_subgroup_hint(row.get("stream_label"))
-        )
+        or explicit_choice_hint(row.get("stream_label"))
     )
 
 
@@ -862,12 +867,13 @@ async def personal_period(db, group_id, user_id, start: date, end: date):
         current = {str(choice.split_id): str(choice.subgroup_id) for choice in chosen}
         lessons = [
             row
-            for row in lessons
             if row.get("source_scope") != "subgroup"
             or (
                 row.get("source_split_id")
                 and current.get(row["source_split_id"]) == row.get("source_subgroup_id")
             )
+            else _generic_choice(row)
+            for row in lessons
         ]
     lessons.sort(key=lambda row: (row["day"], row["starts"], row["subject"]))
     dates = (end - start).days + 1
@@ -965,7 +971,11 @@ async def personal_with_group_fallback(db, group_id, user_id, start: date, end: 
             split = _split_for_ranepa_subject(splits, lesson["subject"])
             # A peer can establish the time of a split/choice lesson, not
             # which variant the recipient attends. No manual choice substitutes for LK.
-            if split is not None or is_choice_subject(lesson["subject"]):
+            if (
+                split is not None
+                or is_choice_subject(lesson["subject"])
+                or explicit_choice_hint(lesson.get("subgroup_hint"))
+            ):
                 key = (
                     lesson["day"],
                     lesson["starts"],

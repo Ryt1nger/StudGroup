@@ -20,6 +20,7 @@ from studgroup.models import (
     Subgroup,
     SubjectSplit,
     User,
+    UserProfile,
 )
 from studgroup.ranepa_crawl_jobs import _coverage_satisfied, claim_next, enqueue_week, finish
 from studgroup.ranepa_crawl_plan import CrawlCandidate
@@ -134,7 +135,7 @@ def test_representative_upsert_is_idempotent_and_preserves_subgroup_isolation(tm
                 stats = await materialize_verified_facts(
                     db, group_id, users[0], WEEK, checked_at=CHECKED
                 )
-                assert stats == {"users_materialized": 2, "lessons_added": 3}
+                assert stats == {"users_materialized": 2, "lessons_added": 4}
                 await db.commit()
             async with AsyncSession(engine) as db:
                 a = await personal_period(db, group_id, users[1], WEEK, WEEK + timedelta(days=6))
@@ -143,7 +144,7 @@ def test_representative_upsert_is_idempotent_and_preserves_subgroup_isolation(tm
                     "Общий предмет",
                     "Иностранный язык",
                 }
-                assert {row["subject"] for row in b["lessons"]} == {"Общий предмет"}
+                assert {row["subject"] for row in b["lessons"]} == {"Общий предмет", "Иностранный язык"}
                 assert b["schedule_complete"] is True
                 assert b["source_checked"] is False
                 assert b["oldest_required_checked_at"] is None
@@ -180,7 +181,7 @@ def test_representative_upsert_is_idempotent_and_preserves_subgroup_isolation(tm
                 new_view = await personal_period(
                     db, group_id, users[1], WEEK, WEEK + timedelta(days=6)
                 )
-                assert {row["subject"] for row in new_view["lessons"]} == {"Общий предмет"}
+                assert {row["subject"] for row in new_view["lessons"]} == {"Общий предмет", "Иностранный язык"}
         finally:
             await engine.dispose()
 
@@ -287,7 +288,7 @@ def test_borrowed_snapshot_cannot_be_rebroadcast_or_cover_a_new_subgroup(tmp_pat
                 outcome = await materialize_verified_facts(db, group_id, users[1], WEEK)
                 assert outcome == {"users_materialized": 0, "lessons_added": 0}
                 b = await personal_period(db, group_id, users[2], WEEK, WEEK + timedelta(days=6))
-                assert {item["subject"] for item in b["lessons"]} == {"Общий предмет"}
+                assert {item["subject"] for item in b["lessons"]} == {"Общий предмет", "Иностранный язык"}
 
                 # Nor may the borrowed A row suppress a real B account crawl.
                 await enqueue_week(
@@ -305,8 +306,8 @@ def test_borrowed_snapshot_cannot_be_rebroadcast_or_cover_a_new_subgroup(tmp_pat
     asyncio.run(scenario())
 
 
-def test_unconfigured_subgroup_hint_is_neither_fallback_nor_shared(tmp_path):
-    """A subgroup tag in an unconfigured subject is not a common-group fact."""
+def test_unconfigured_choice_subject_is_shared_as_generic_slot_only(tmp_path):
+    """An elective without a configured split still has a public subject/time slot."""
 
     async def scenario():
         engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/hints.db")
@@ -350,14 +351,24 @@ def test_unconfigured_subgroup_hint_is_neither_fallback_nor_shared(tmp_path):
                 fallback = await personal_with_group_fallback(
                     db, group_id, users[2], WEEK, WEEK + timedelta(days=6)
                 )
-                assert {item["subject"] for item in fallback["lessons"]} == {"Общий семинар"}
+                assert {item["subject"] for item in fallback["lessons"]} == {
+                    "Общий семинар",
+                    "Неразмеченный факультатив",
+                }
+                elective = next(item for item in fallback["lessons"] if item["choice_generic"])
+                assert elective["teacher"] is None and elective["room"] is None
                 await materialize_verified_facts(db, group_id, users[0], WEEK)
                 await db.commit()
             async with AsyncSession(engine) as db:
                 projected = await personal_period(
                     db, group_id, users[2], WEEK, WEEK + timedelta(days=6)
                 )
-                assert {item["subject"] for item in projected["lessons"]} == {"Общий семинар"}
+                assert {item["subject"] for item in projected["lessons"]} == {
+                    "Общий семинар",
+                    "Неразмеченный факультатив",
+                }
+                elective = next(item for item in projected["lessons"] if item["choice_generic"])
+                assert elective["teacher"] is None and elective["room"] is None
         finally:
             await engine.dispose()
 
@@ -380,14 +391,24 @@ def test_switching_source_subgroup_invalidates_old_split_evidence(tmp_path):
                 fallback = await personal_with_group_fallback(
                     db, group_id, users[2], WEEK, WEEK + timedelta(days=6)
                 )
-                assert {lesson["subject"] for lesson in fallback["lessons"]} == {"Общий предмет"}
+                assert {lesson["subject"] for lesson in fallback["lessons"]} == {
+                    "Общий предмет",
+                    "Иностранный язык",
+                }
+                elective = next(lesson for lesson in fallback["lessons"] if lesson["choice_generic"])
+                assert elective["teacher"] is None
                 await materialize_verified_facts(db, group_id, users[0], WEEK)
                 await db.commit()
             async with AsyncSession(engine, expire_on_commit=False) as db:
                 projected = await personal_period(
                     db, group_id, users[2], WEEK, WEEK + timedelta(days=6)
                 )
-                assert {lesson["subject"] for lesson in projected["lessons"]} == {"Общий предмет"}
+                assert {lesson["subject"] for lesson in projected["lessons"]} == {
+                    "Общий предмет",
+                    "Иностранный язык",
+                }
+                elective = next(lesson for lesson in projected["lessons"] if lesson["choice_generic"])
+                assert elective["teacher"] is None
                 await enqueue_week(
                     db,
                     WEEK,
@@ -590,7 +611,7 @@ def test_coverage_requires_committed_recipient_proof_and_fresh_subgroup(tmp_path
             async with AsyncSession(engine) as db:
                 assert not await _coverage_satisfied(db, job_a, CHECKED + timedelta(minutes=4))
                 view = await personal_period(db, group_id, users[1], WEEK, WEEK + timedelta(days=6))
-                assert {row["subject"] for row in view["lessons"]} == {"Общий предмет"}
+                assert {row["subject"] for row in view["lessons"]} == {"Общий предмет", "Иностранный язык"}
         finally:
             await engine.dispose()
 
@@ -807,6 +828,31 @@ def test_changed_teacher_and_room_do_not_reuse_stale_online_link(tmp_path):
                 assert lesson["room"] == "Д-101"
                 assert lesson["online_url"] is None
                 assert lesson["course_url"] is None
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+
+def test_connected_account_cannot_be_covered_before_own_lk_read(tmp_path):
+    async def scenario():
+        engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/personal-coverage.db")
+        try:
+            group_id, users, _, _ = await fixture(engine)
+            job = RanepaCrawlJob(group_id=group_id, user_id=users[1], week_start=WEEK)
+            async with AsyncSession(engine) as db:
+                await materialize_verified_facts(db, group_id, users[0], WEEK)
+                db.add(
+                    UserProfile(
+                        user_id=users[1],
+                        sdu_credential_id=UUID(int=555),
+                        updated_at=CHECKED,
+                    )
+                )
+                await db.commit()
+            async with AsyncSession(engine) as db:
+                assert not await _coverage_satisfied(db, job, CHECKED + timedelta(minutes=2))
         finally:
             await engine.dispose()
 
