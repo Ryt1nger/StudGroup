@@ -18,6 +18,17 @@ def normalized(value: str | None) -> str:
     return " ".join(value.casefold().replace("ё", "е").split())
 
 
+def is_choice_subject(subject):
+    """Recognise official elective/optional subject labels without admin setup."""
+    name = normalized(subject)
+    return bool(
+        re.search(
+            r"\bэлектив\w*|\bфакультатив\w*|\b(?:дисциплин\w*|предмет\w*|курс\w*)\s+по\s+выбору\b",
+            name,
+        )
+    )
+
+
 def has_unverified_subgroup_hint(value: str | None) -> bool:
     """Conservatively reject subgroup signals until the subject's split is configured."""
     hint = normalized(value)

@@ -8,7 +8,13 @@ import re
 from datetime import date, time
 
 from studgroup.ranepa_probe import SourceAccessError, _VisibleText
-from studgroup.ranepa_schedule import ExternalLesson, WeekSnapshot, group_code, normalized
+from studgroup.ranepa_schedule import (
+    ExternalLesson,
+    WeekSnapshot,
+    group_code,
+    is_choice_subject,
+    normalized,
+)
 
 DAY_RE = re.compile(
     r"^(\d{1,2}[/.-]\d{1,2}[/.-]\d{4})\s+"
@@ -35,6 +41,47 @@ def _source_day(value: str, weekday: str) -> date:
     if day.weekday() != weekdays.index(weekday):
         raise SourceAccessError("invalid_source_day")
     return day
+
+
+def observed_public_days(html: str) -> tuple[date, ...]:
+    """Dates actually present in source headings, never the requested window."""
+    parser = _VisibleText()
+    parser.feed(html)
+    days = set()
+    for chunk in parser.chunks:
+        heading = DAY_RE.fullmatch(normalized(chunk))
+        if heading:
+            days.add(_source_day(*heading.groups()))
+    return tuple(sorted(days))
+
+
+def public_group_slots(snapshot: WeekSnapshot) -> WeekSnapshot:
+    """Public elective cards establish only a subject and time, not membership.
+
+    Keep raw extraction unchanged for diagnostics. Do not select any of the
+    public elective teachers, rooms, streams or upstream variant IDs.
+    """
+    shared = {}
+    ordinary = []
+    for row in snapshot.indexed().values():
+        if not is_choice_subject(row.subject) and not row.subgroup_hint:
+            ordinary.append(row)
+            continue
+        key = (row.day, row.starts, row.ends, normalized(row.subject))
+        old = shared.get(key)
+        shared[key] = ExternalLesson(
+            day=row.day,
+            starts=row.starts,
+            ends=row.ends,
+            subject=old.subject if old else row.subject,
+            cancelled=row.cancelled and (old is None or old.cancelled),
+        )
+    return WeekSnapshot(
+        snapshot.group_code,
+        snapshot.week_start,
+        snapshot.week_end,
+        tuple(ordinary) + tuple(shared.values()),
+    )
 
 
 def extract_public_schedule(

@@ -18,7 +18,12 @@ from playwright.async_api import async_playwright
 from studgroup.ranepa_discovery import exact_code_match
 from studgroup.ranepa_probe import SourceAccessError, public_group_url
 from studgroup.ranepa_proxy import current_proxy_url, playwright_proxy_settings
-from studgroup.ranepa_public import extract_public_schedule, scroll_public_page
+from studgroup.ranepa_public import (
+    extract_public_schedule,
+    observed_public_days,
+    public_group_slots,
+    scroll_public_page,
+)
 from studgroup.ranepa_schedule import group_code, normalized
 from studgroup.ranepa_ui import page_status, source_diagnostics
 
@@ -111,9 +116,19 @@ async def inspect(
                 if mode == "public":
                     await scroll_public_page(page)
                 end = week_start + timedelta(days=13 if mode == "public" else 6)
-                snapshot = extract_public_schedule(await page.content(), code, week_start, end)
-            except SourceAccessError:
-                return {"mode": mode, "status": "unrecognized_schedule_layout", **stats}
+                html = await page.content()
+                observed = observed_public_days(html)
+                snapshot = extract_public_schedule(html, code, week_start, end)
+            except SourceAccessError as error:
+                return {
+                    "mode": mode,
+                    "status": "unrecognized_schedule_layout",
+                    "diagnostic": str(error),
+                    **stats,
+                }
+            raw_count = len(snapshot.indexed())
+            if mode == "public":
+                snapshot = public_group_slots(snapshot)
             lessons = list(snapshot.indexed().values())
             if not lessons:
                 return {"mode": mode, "status": "unrecognized_schedule_layout", **stats}
@@ -124,7 +139,9 @@ async def inspect(
                 "group_code": code,
                 "week_start": week_start.isoformat(),
                 "week_end": snapshot.week_end.isoformat(),
+                "observed_day_headers": [day.isoformat() for day in observed],
                 "observed_lesson_dates": sorted({row.day.isoformat() for row in lessons}),
+                "raw_lesson_count": raw_count,
                 "lesson_count": len(lessons),
                 "lessons": [
                     {

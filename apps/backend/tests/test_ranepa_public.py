@@ -6,7 +6,12 @@ from datetime import date
 import pytest
 
 from studgroup.ranepa_probe import SourceAccessError
-from studgroup.ranepa_public import extract_public_schedule, scroll_public_page
+from studgroup.ranepa_public import (
+    extract_public_schedule,
+    observed_public_days,
+    public_group_slots,
+    scroll_public_page,
+)
 
 MON = date(2026, 11, 2)
 SUN = date(2026, 11, 8)
@@ -146,3 +151,32 @@ def test_public_scroll_timeout_is_not_complete():
 
     with pytest.raises(SourceAccessError, match="public_scroll_incomplete"):
         asyncio.run(scroll_public_page(Page(), max_steps=3, settle_ms=0))
+
+
+
+def test_public_group_slots_do_not_publish_elective_variants():
+    name = "Элективные дисциплины по физической культуре и спорту"
+    html = page(
+        "<h2>11/2/2026 Понедельник</h2>"
+        + card("Стадион", name, "Практические занятия", "Иванов")
+        + card("Бассейн", name, "Практические занятия", "Петров")
+        + card("305", "История России", "Лекционные занятия", "Сидоров")
+    )
+    raw = extract_public_schedule(html, CODE, MON, SUN)
+    assert len(raw.lessons) == 3
+    public = public_group_slots(raw)
+    assert len(public.lessons) == 2
+    elective = next(row for row in public.lessons if row.subject == name)
+    assert elective.teacher is None and elective.room is None
+    assert elective.subgroup_hint is None and elective.upstream_id is None
+    ordinary = next(row for row in public.lessons if row.subject == "История России")
+    assert ordinary.teacher == "Сидоров" and ordinary.room == "305"
+
+
+def test_public_observed_dates_do_not_invent_requested_coverage():
+    html = page(
+        "<h2>30.11.2026 Понедельник</h2>"
+        + card("305", "История России", "Лекционные занятия", "Иванов")
+        + "<h2>01.12.2026 Вторник</h2>"
+    )
+    assert observed_public_days(html) == (date(2026, 11, 30), date(2026, 12, 1))

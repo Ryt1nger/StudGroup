@@ -31,6 +31,7 @@ from studgroup.ranepa_lms import (
 from studgroup.ranepa_schedule import (
     WeekSnapshot,
     has_unverified_subgroup_hint,
+    is_choice_subject,
     normalized,
 )
 from studgroup.ranepa_storage import encode_rows
@@ -51,17 +52,6 @@ def _split_for_ranepa_subject(splits, subject):
     compatible = {lesson_key, *RANEPA_SPLIT_SUBJECT_ALIASES.get(lesson_key, set())}
     found = [split for split in splits if match_key(split.subject_name) in compatible]
     return found[0] if len(found) == 1 else None
-
-
-def is_choice_subject(subject):
-    """Recognise official elective/optional subject labels without admin setup."""
-    name = normalized(subject)
-    return bool(
-        re.search(
-            r"\bэлектив\w*|\bфакультатив\w*|\b(?:дисциплин\w*|предмет\w*|курс\w*)\s+по\s+выбору\b",
-            name,
-        )
-    )
 
 
 def explicit_choice_hint(value):

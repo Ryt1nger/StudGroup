@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from studgroup.api import ApiError
 from studgroup.models import GroupScheduleSource
 from studgroup.ranepa_probe import SourceAccessError, fetch_public_page
-from studgroup.ranepa_public import extract_public_schedule
+from studgroup.ranepa_public import extract_public_schedule, public_group_slots
 from studgroup.ranepa_schedule import group_code
 from studgroup.ranepa_storage import configure_source
 from studgroup.staff_api import CurrentStaff, Db, headman_only
@@ -88,6 +88,7 @@ async def preview_source(body: PreviewRequest, context: CurrentStaff, db: Db):
             "Сайт не предоставил подтверждённое расписание: " + str(error),
             503,
         ) from None
+    result = public_group_slots(result)
     if not result.lessons:
         raise ApiError(
             "ranepa_parse_unverified",
