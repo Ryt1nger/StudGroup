@@ -225,6 +225,7 @@ async def update_profile(
             ydb_record = await store.get(row.sdu_credential_id)
         except CredentialStoreUnavailable:
             raise ApiError("service_unavailable", "Хранение реквизитов недоступно", 503) from None
+    previous_sdo_login = normalize_sdo_login(ydb_record[0] if ydb_record else row.sdu_login)
     for name in (
         "first_name",
         "last_name",
@@ -297,7 +298,10 @@ async def update_profile(
             if fernet is None:
                 raise ApiError("service_unavailable", "Хранение пароля сейчас недоступно", 503)
             row.sdu_password_encrypted = fernet.encrypt(secret.encode()).decode()
-    if body.clear_sdu_password or "sdu_login" in fields:
+    current_sdo_login = normalize_sdo_login(ydb_record[0] if ydb_record else row.sdu_login)
+    if body.clear_sdu_password or (
+        "sdu_login" in fields and current_sdo_login != previous_sdo_login
+    ):
         # A revoked or replaced university account must not inherit old choices.
         await db.execute(
             update(Membership)

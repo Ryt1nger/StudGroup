@@ -514,6 +514,13 @@ async def remember_personal(
     existing = await db.get(
         RanepaPersonalSnapshot, (group_id, user_id, snapshot.week_start), with_for_update=True
     )
+    if existing is not None and checked_at is not None:
+        previous_check = existing.checked_at
+        if previous_check.tzinfo is None:
+            previous_check = previous_check.replace(tzinfo=UTC)
+        current_check = checked_at if checked_at.tzinfo else checked_at.replace(tzinfo=UTC)
+        if previous_check > current_check:
+            return "ignored"
     cached_links, course_candidates, subject_courses = await _verified_sdo_link_cache(
         db, group_id, user_id
     )
@@ -620,7 +627,13 @@ async def remember_personal(
     existing.identity_verified = bool(group_identity_verified)
     existing.source_complete = bool(group_identity_verified and source_complete)
     existing.source_digest = snapshot.digest() if existing.source_complete else None
-    if group_identity_verified and source_complete:
+    profile = await db.get(UserProfile, user_id, with_for_update=True)
+    if (
+        group_identity_verified
+        and source_complete
+        and profile is not None
+        and (profile.sdu_credential_id or profile.sdu_password_encrypted)
+    ):
         # Membership is the existing durable scope for one student in one group.
         # Lock it before updating so concurrent verified weeks cannot lose a choice.
         member = await db.scalar(
@@ -1381,6 +1394,8 @@ def schedule_with_group_fallback(personal, published, group):
             # A successful source read does not implicitly reverse editorial cancellation.
             continue
         merged = dict(old)
+        if source.get("schedule_source"):
+            merged["schedule_source"] = source["schedule_source"]
         for field in ("teacher", "location", "online_url", "course_url"):
             if source.get(field) is not None:
                 merged[field] = source[field]

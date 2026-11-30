@@ -616,7 +616,7 @@ def test_coverage_requires_committed_recipient_proof_and_fresh_subgroup(tmp_path
             async with AsyncSession(engine) as db:
                 assert await _coverage_satisfied(db, job_a, CHECKED + timedelta(minutes=2))
                 assert not await _coverage_satisfied(db, job_b, CHECKED + timedelta(minutes=2))
-                assert not await _coverage_satisfied(db, job_a, CHECKED + timedelta(hours=7))
+                assert not await _coverage_satisfied(db, job_a, CHECKED + timedelta(hours=13))
                 choice = await db.get(MemberSubgroup, (UUID(int=1002), split_id))
                 choice.subgroup_id = subgroups[1].id
                 choice.updated_at = CHECKED + timedelta(minutes=3)

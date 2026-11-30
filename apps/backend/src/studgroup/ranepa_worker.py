@@ -958,6 +958,7 @@ async def _collect(
                     ]
                     if trace is not None:
                         trace.record("week_requested")
+                    week_read_started = datetime.now(UTC)
 
                     async def read_and_resolve_week(
                         target_monday=week_start, allow_empty=not expected
@@ -1080,6 +1081,7 @@ async def _collect(
                                 result.snapshot,
                                 group_identity_verified=True,
                                 source_complete=True,
+                                checked_at=week_read_started,
                             )
                             await materialize_verified_facts(
                                 db, group_id, user_id, result.snapshot.week_start
