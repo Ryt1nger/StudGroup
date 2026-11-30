@@ -313,7 +313,7 @@ def test_manual_pilot_can_retry_one_finished_job_without_affecting_other_members
     asyncio.run(scenario())
 
 
-def test_six_hour_cooldown_skips_account_at_week_boundary(tmp_path):
+def test_twelve_hour_cooldown_skips_account_at_week_boundary(tmp_path):
     async def scenario():
         engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/daily-queue.db")
         sunday = datetime(2026, 11, 8, 23, 55, tzinfo=UTC)
@@ -351,7 +351,7 @@ def test_six_hour_cooldown_skips_account_at_week_boundary(tmp_path):
                 assert await finish(db, first.id, group.id, early.id, now=sunday)
                 await db.commit()
 
-            # Monday creates a fresh weekly job, but not a new six-hour allowance.
+            # Monday creates a fresh weekly job, but not a new twelve-hour allowance.
             async with AsyncSession(engine, expire_on_commit=False) as db:
                 assert (
                     await enqueue_week(
@@ -368,31 +368,31 @@ def test_six_hour_cooldown_skips_account_at_week_boundary(tmp_path):
                 assert await claim_next(db, now=monday + timedelta(hours=5)) is None
                 await db.commit()
 
-            # After a process restart, exactly six hours makes the first account due.
+            # After a process restart, exactly twelve hours makes the first account due.
             async with AsyncSession(engine, expire_on_commit=False) as db:
                 assert (
-                    await claim_next(db, now=sunday + timedelta(hours=6) - timedelta(seconds=1))
+                    await claim_next(db, now=sunday + timedelta(hours=12) - timedelta(seconds=1))
                     is None
                 )
-                due = await claim_next(db, now=sunday + timedelta(hours=6))
+                due = await claim_next(db, now=sunday + timedelta(hours=12))
                 assert due is not None and due.user_id == early.id
-                assert await finish(db, due.id, group.id, early.id, now=sunday + timedelta(hours=6))
+                assert await finish(db, due.id, group.id, early.id, now=sunday + timedelta(hours=12))
                 assert (
-                    await claim_next(db, now=monday + timedelta(hours=6) - timedelta(seconds=1))
+                    await claim_next(db, now=monday + timedelta(hours=12) - timedelta(seconds=1))
                     is None
                 )
                 # Every scheduled batch refreshes completed jobs before claiming.
-                # At exactly six hours the second account is requeued without delay.
+                # At exactly twelve hours the second account is requeued without delay.
                 assert (
                     await enqueue_week(
                         db,
                         date(2026, 11, 9),
                         [early_candidate, new_candidate],
-                        now=monday + timedelta(hours=6),
+                        now=monday + timedelta(hours=12),
                     )
                     == 0
                 )
-                next_due = await claim_next(db, now=monday + timedelta(hours=6))
+                next_due = await claim_next(db, now=monday + timedelta(hours=12))
                 assert next_due is not None and next_due.user_id == new.id
         finally:
             await engine.dispose()

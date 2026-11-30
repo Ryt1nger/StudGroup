@@ -68,9 +68,7 @@ def public_group_slots(snapshot: WeekSnapshot) -> WeekSnapshot:
 
     # If only one of several parallel rows is marked as a subgroup,
     # redact the whole slot rather than leave an arbitrary other variant.
-    choice_keys = {
-        slot(row) for row in rows if is_choice_subject(row.subject) or row.subgroup_hint
-    }
+    choice_keys = {slot(row) for row in rows if is_choice_subject(row.subject) or row.subgroup_hint}
     shared = {}
     ordinary = []
     for row in rows:

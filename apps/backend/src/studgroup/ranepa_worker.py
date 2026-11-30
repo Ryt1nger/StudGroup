@@ -188,6 +188,7 @@ async def collect_bounded(
     manual_captcha=None,
     series_id=None,
     first_week_anchor=None,
+    lms_enrichment_enabled=True,
 ):
     token = browser_trace.set(trace)
     try:
@@ -213,6 +214,7 @@ async def collect_bounded(
                 manual_captcha=manual_captcha,
                 series_id=series_id,
                 first_week_anchor=first_week_anchor,
+                lms_enrichment_enabled=lms_enrichment_enabled,
             )
     except TimeoutError:
         if trace is not None:
@@ -565,6 +567,7 @@ async def _process_one(
                     stats=account_stats,
                     series_id=series_id,
                     first_week_anchor=group.first_week_anchor,
+                    lms_enrichment_enabled=settings.ranepa_lms_enrichment_enabled,
                     on_captcha=on_captcha
                     if pilot_group_id is not None
                     and settings.ranepa_crawl_notify_captcha_seen_enabled
@@ -720,6 +723,7 @@ async def _collect(
     manual_captcha=None,
     series_id=None,
     first_week_anchor=None,
+    lms_enrichment_enabled=True,
 ):
     try:
         async with async_playwright() as playwright:
@@ -1086,6 +1090,10 @@ async def _collect(
                     if stats is not None:
                         stats.saved_weeks += 1
                         stats.saved_lessons += len(actual)
+                    if not lms_enrichment_enabled:
+                        # Keep verified account-local schedule and existing cached links.
+                        # Neither peer link reuse nor Moodle navigation runs in LK-only mode.
+                        continue
                     enrichment_result = result
                     if series_id is not None:
                         try:
@@ -1433,7 +1441,7 @@ async def run_batch(
     """Process a bounded shift or one owner-approved full rescan.
 
     The full rescan targets a fixed snapshot of consented accounts, once each.
-    Normal shifts keep the durable 24-hour per-account cooldown.
+    Normal shifts keep the durable 12-hour per-account cooldown.
     """
     if not settings.ranepa_crawl_enabled:
         return 0

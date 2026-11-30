@@ -24,7 +24,7 @@ from studgroup.ranepa_crawl_plan import CrawlCandidate, fair_crawl_order
 from studgroup.ranepa_schedule import subgroup_choice_changed_since_check
 
 LEASE = timedelta(hours=1)
-REFRESH = timedelta(hours=6)
+REFRESH = timedelta(hours=12)
 CREDENTIALS_UPDATED = "credentials_updated"
 CONSENT_REVALIDATED = "consent_revalidated"
 REVALIDATED = (CREDENTIALS_UPDATED, CONSENT_REVALIDATED)
