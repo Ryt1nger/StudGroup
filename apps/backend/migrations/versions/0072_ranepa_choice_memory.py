@@ -1,0 +1,21 @@
+"""Store verified account-local choice memory on the existing membership.
+
+Revision ID: 0072
+Revises: 0071
+"""
+
+import sqlalchemy as sa
+from alembic import op
+
+revision = "0072"
+down_revision = "0071"
+branch_labels = None
+depends_on = None
+
+
+def upgrade() -> None:
+    op.add_column("memberships", sa.Column("ranepa_choice_memory", sa.Text(), nullable=True))
+
+
+def downgrade() -> None:
+    op.drop_column("memberships", "ranepa_choice_memory")

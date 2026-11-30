@@ -327,6 +327,8 @@ class Membership(Base):
     group_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("groups.id", ondelete="CASCADE"))
     role: Mapped[str] = mapped_column(String(16))
     status: Mapped[str] = mapped_column(String(16))
+    # Account-local, server-managed elective/stream memory; never a manual choice.
+    ranepa_choice_memory: Mapped[str | None] = mapped_column(Text)
 
 
 class SubjectSplit(Base):

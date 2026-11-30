@@ -13,11 +13,11 @@ from cryptography.fernet import Fernet
 from fastapi import APIRouter, Depends, Header, Request
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from studgroup.api import ApiError, database
-from studgroup.models import LegalConsentEvent, UserProfile
+from studgroup.models import LegalConsentEvent, Membership, UserProfile
 from studgroup.ranepa_credential_store import CredentialStoreUnavailable, configured_store
 
 router = APIRouter(prefix="/v1/legal")
@@ -293,6 +293,11 @@ async def revoke_sdo(
         profile.sdu_url = None
         profile.sdu_calendar_url = None
         profile.updated_at = datetime.now(UTC)
+    await db.execute(
+        update(Membership)
+        .where(Membership.user_id == user.id)
+        .values(ranepa_choice_memory=None)
+    )
     receipt(db, user.id, "sdo", "revoke", "webapp", settings)
     await db.commit()
     return {"revoked": True, "credentials_deleted": True}

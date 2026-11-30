@@ -1223,3 +1223,34 @@ def test_public_choice_uses_only_exact_verified_own_variant():
     result = overlay_verified_public(personal, [common], [common["day"]])
     assert result["lessons"][0]["teacher"] is None
     assert result["lessons"][0]["room"] is None
+
+
+def test_choice_memory_keeps_verified_stream_until_new_confirmed_choice():
+    from studgroup.ranepa_personal import update_choice_memory
+
+    def snapshot(stream):
+        return WeekSnapshot(
+            CODE,
+            date(2026, 11, 30),
+            date(2026, 12, 6),
+            (
+                ExternalLesson(
+                    date(2026, 12, 1),
+                    time(10, 40),
+                    time(12),
+                    "Элективные дисциплины",
+                    teacher="Иванов",
+                    room="305",
+                    subgroup_hint=stream,
+                ),
+            ),
+        )
+
+    checked = datetime(2026, 11, 30, tzinfo=UTC)
+    memory = update_choice_memory({}, snapshot("Футбол"), [], checked)
+    assert next(iter(memory.values()))["stream_label"] == "Футбол"
+    unchanged = update_choice_memory(memory, snapshot(None), [], checked + timedelta(hours=12))
+    assert unchanged == memory
+    changed = update_choice_memory(memory, snapshot("Волейбол"), [], checked + timedelta(hours=12))
+    assert next(iter(changed.values()))["stream_label"] == "Волейбол"
+    assert update_choice_memory(changed, snapshot("Футбол"), [], checked) == changed

@@ -104,6 +104,76 @@ def _generic_choice(row):
     }
 
 
+def _choice_period(day):
+    """Conservative semester boundaries; do not reuse across academic terms."""
+    day = date.fromisoformat(day) if isinstance(day, str) else day
+    if day.month >= 9:
+        return f"{day.year}-fall"
+    if day.month == 1:
+        return f"{day.year - 1}-fall"
+    return f"{day.year}-spring"
+
+
+def update_choice_memory(memory, snapshot, configured, checked_at):
+    """Record only unambiguous streams from a complete, verified own LK read."""
+    records = dict(memory or {})
+    candidates = {}
+    for lesson in snapshot.indexed().values():
+        if lesson.cancelled or not normalized(lesson.subgroup_hint):
+            continue
+        row = {"subject": lesson.subject, "stream_label": lesson.subgroup_hint}
+        if not _choice_known(row, configured):
+            continue
+        if normalized(lesson.subgroup_hint) == normalized(snapshot.group_code):
+            continue
+        key = "|".join(
+            (
+                _choice_period(lesson.day),
+                _choice_name(lesson.subject, configured),
+                normalized(lesson.lesson_type),
+            )
+        )
+        candidates.setdefault(key, []).append(lesson)
+    for key, lessons in candidates.items():
+        streams = {normalized(row.subgroup_hint) for row in lessons}
+        old = records.get(key, {})
+        if len(streams) != 1 or old.get("checked_at", "") > checked_at.isoformat():
+            continue
+        latest = max(lessons, key=lambda row: (row.day, row.starts))
+        teachers = {normalized(row.teacher) for row in lessons}
+        records[key] = {
+            "stream_label": latest.subgroup_hint,
+            "teacher": latest.teacher if len(teachers) == 1 else None,
+            "checked_at": checked_at.isoformat(),
+        }
+    # Keep only current and observed academic periods; never grow unbounded.
+    period = _choice_period(checked_at.date())
+    allowed = {period, *(_choice_period(row.day) for row in snapshot.lessons)}
+    return {key: value for key, value in records.items() if key.split("|", 1)[0] in allowed}
+
+
+def _remembered_choice(personal, row):
+    memory = personal.get("choice_memory", {})
+    name = _choice_name(row["subject"], personal.get("choice_subjects", ()))
+    prefix = f"{_choice_period(row['day'])}|{name}|"
+    kind = normalized(row.get("lesson_type"))
+    candidates = [
+        value
+        for key, value in memory.items()
+        if key.startswith(prefix) and (not kind or key == prefix + kind)
+    ]
+    streams = {normalized(item.get("stream_label")) for item in candidates}
+    if len(streams) != 1 or not next(iter(streams)):
+        return None
+    latest = max(candidates, key=lambda item: item["checked_at"])
+    # Room is occurrence-specific. Only a matching source row can confirm it.
+    return {
+        "stream_label": latest["stream_label"],
+        "teacher": latest.get("teacher") if kind else None,
+        "personalization_source": "memory",
+    }
+
+
 def personal_student_rows(personal, additional=()):
     """Choose one verified account-local variant, never a peer's private details."""
     configured = personal.get("choice_subjects", ())
@@ -142,6 +212,10 @@ def personal_student_rows(personal, additional=()):
             if not active:
                 continue
             selected = _generic_choice(active[0])
+            # Ambiguous verified own data is not a reason to guess from memory.
+            remembered = _remembered_choice(personal, active[0]) if not own else None
+            if remembered:
+                selected.update(remembered)
             selected["choice_slot"] = True
         result.append(selected)
     return sorted(result, key=lambda row: (row["day"], row["starts"], row["subject"]))
@@ -544,6 +618,20 @@ async def remember_personal(
     existing.identity_verified = bool(group_identity_verified)
     existing.source_complete = bool(group_identity_verified and source_complete)
     existing.source_digest = snapshot.digest() if existing.source_complete else None
+    if group_identity_verified and source_complete:
+        # Membership is the existing durable scope for one student in one group.
+        # Lock it before updating so concurrent verified weeks cannot lose a choice.
+        member = await db.scalar(
+            select(Membership).where(Membership.id == member.id).with_for_update()
+        )
+        configured = (
+            await db.scalars(
+                select(SubjectSplit.subject_name).where(SubjectSplit.group_id == group_id)
+            )
+        ).all()
+        memory = json.loads(member.ranepa_choice_memory or "{}")
+        updated = update_choice_memory(memory, snapshot, configured, existing.checked_at)
+        member.ranepa_choice_memory = json.dumps(updated, ensure_ascii=False, sort_keys=True)
     if group_identity_verified:
         names = {}
         for lesson in snapshot.indexed().values():
@@ -891,6 +979,9 @@ async def personal_period(db, group_id, user_id, start: date, end: date):
         "covered_dates": sorted(day.isoformat() for day in covered),
         "fallback_used": False,
         "choice_subjects": list(configured),
+        "choice_memory": json.loads(member.ranepa_choice_memory or "{}")
+        if connected and member is not None
+        else {},
     }
 
 
@@ -1087,6 +1178,10 @@ def overlay_verified_public(personal, public_rows, covered_dates):
                     )
                     base["choice_generic"] = False
                     base["personal_verified"] = True
+                elif not matches:
+                    remembered = _remembered_choice(personal, row)
+                    if remembered:
+                        base.update(remembered)
         result.append(base)
     covered = set(personal.get("covered_dates", ())) | dates
     return {
@@ -1125,6 +1220,8 @@ def schedule_projection(personal, group, *, additional=(), keep_choice=False):
                 .replace(tzinfo=zone)
                 .isoformat(),
                 "location": row["room"] or None,
+                **({"stream_label": row["stream_label"]} if row.get("choice_slot") and row.get("stream_label") else {}),
+                **({"personalization_source": row["personalization_source"]} if row.get("personalization_source") else {}),
                 "online_url": None if _physical_location(row.get("room")) else row["online_url"],
                 "course_url": None
                 if _physical_location(row.get("room"))

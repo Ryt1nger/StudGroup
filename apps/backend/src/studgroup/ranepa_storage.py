@@ -4,13 +4,14 @@ import json
 from datetime import UTC, datetime
 from uuid import UUID
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 
 from studgroup.models import (
     Group,
     GroupOfficialSubject,
     GroupScheduleSnapshot,
     GroupScheduleSource,
+    Membership,
     RanepaCrawlJob,
     RanepaPersonalSnapshot,
 )
@@ -63,6 +64,11 @@ async def configure_source(db, group_id, code: str, upstream_uuid: UUID | None =
             delete(RanepaPersonalSnapshot).where(RanepaPersonalSnapshot.group_id == group_id)
         )
         await db.execute(delete(RanepaCrawlJob).where(RanepaCrawlJob.group_id == group_id))
+        await db.execute(
+            update(Membership)
+            .where(Membership.group_id == group_id)
+            .values(ranepa_choice_memory=None)
+        )
     group.academic_group_code = official_code
     source.updated_at = datetime.now(UTC)
     await db.flush()

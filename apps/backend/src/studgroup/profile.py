@@ -13,11 +13,11 @@ from urllib.parse import urlparse
 from cryptography.fernet import Fernet
 from fastapi import APIRouter, Depends, Header, Request
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from studgroup.api import ApiError, database
-from studgroup.models import User, UserProfile, WebSession
+from studgroup.models import Membership, User, UserProfile, WebSession
 from studgroup.ranepa_credential_store import CredentialStoreUnavailable, configured_store
 from studgroup.ranepa_login import normalize_sdo_login
 from studgroup.security import token_hash
@@ -297,6 +297,13 @@ async def update_profile(
             if fernet is None:
                 raise ApiError("service_unavailable", "Хранение пароля сейчас недоступно", 503)
             row.sdu_password_encrypted = fernet.encrypt(secret.encode()).decode()
+    if body.clear_sdu_password or "sdu_login" in fields:
+        # A revoked or replaced university account must not inherit old choices.
+        await db.execute(
+            update(Membership)
+            .where(Membership.user_id == user.id)
+            .values(ranepa_choice_memory=None)
+        )
     row.updated_at = datetime.now(UTC)
     if supplied_sdo and row.sdu_credential_id and not body.clear_sdu_password:
         from studgroup.ranepa_crawl_jobs import enqueue_new_group_account

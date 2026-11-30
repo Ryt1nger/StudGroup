@@ -41,6 +41,7 @@ async def my_ranepa_schedule(
         for row in personal_student_rows(response)
     ]
     response.pop("choice_subjects", None)
+    response.pop("choice_memory", None)
     profile = await db.get(UserProfile, user.id)
     response["account_connected"] = bool(
         profile and profile.sdu_credential_id and group.academic_group_code
