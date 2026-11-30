@@ -144,7 +144,10 @@ def test_representative_upsert_is_idempotent_and_preserves_subgroup_isolation(tm
                     "Общий предмет",
                     "Иностранный язык",
                 }
-                assert {row["subject"] for row in b["lessons"]} == {"Общий предмет", "Иностранный язык"}
+                assert {row["subject"] for row in b["lessons"]} == {
+                    "Общий предмет",
+                    "Иностранный язык",
+                }
                 assert b["schedule_complete"] is True
                 assert b["source_checked"] is False
                 assert b["oldest_required_checked_at"] is None
@@ -181,7 +184,10 @@ def test_representative_upsert_is_idempotent_and_preserves_subgroup_isolation(tm
                 new_view = await personal_period(
                     db, group_id, users[1], WEEK, WEEK + timedelta(days=6)
                 )
-                assert {row["subject"] for row in new_view["lessons"]} == {"Общий предмет", "Иностранный язык"}
+                assert {row["subject"] for row in new_view["lessons"]} == {
+                    "Общий предмет",
+                    "Иностранный язык",
+                }
         finally:
             await engine.dispose()
 
@@ -288,7 +294,10 @@ def test_borrowed_snapshot_cannot_be_rebroadcast_or_cover_a_new_subgroup(tmp_pat
                 outcome = await materialize_verified_facts(db, group_id, users[1], WEEK)
                 assert outcome == {"users_materialized": 0, "lessons_added": 0}
                 b = await personal_period(db, group_id, users[2], WEEK, WEEK + timedelta(days=6))
-                assert {item["subject"] for item in b["lessons"]} == {"Общий предмет", "Иностранный язык"}
+                assert {item["subject"] for item in b["lessons"]} == {
+                    "Общий предмет",
+                    "Иностранный язык",
+                }
 
                 # Nor may the borrowed A row suppress a real B account crawl.
                 await enqueue_week(
@@ -395,7 +404,9 @@ def test_switching_source_subgroup_invalidates_old_split_evidence(tmp_path):
                     "Общий предмет",
                     "Иностранный язык",
                 }
-                elective = next(lesson for lesson in fallback["lessons"] if lesson["choice_generic"])
+                elective = next(
+                    lesson for lesson in fallback["lessons"] if lesson["choice_generic"]
+                )
                 assert elective["teacher"] is None
                 await materialize_verified_facts(db, group_id, users[0], WEEK)
                 await db.commit()
@@ -407,7 +418,9 @@ def test_switching_source_subgroup_invalidates_old_split_evidence(tmp_path):
                     "Общий предмет",
                     "Иностранный язык",
                 }
-                elective = next(lesson for lesson in projected["lessons"] if lesson["choice_generic"])
+                elective = next(
+                    lesson for lesson in projected["lessons"] if lesson["choice_generic"]
+                )
                 assert elective["teacher"] is None
                 await enqueue_week(
                     db,
@@ -611,7 +624,10 @@ def test_coverage_requires_committed_recipient_proof_and_fresh_subgroup(tmp_path
             async with AsyncSession(engine) as db:
                 assert not await _coverage_satisfied(db, job_a, CHECKED + timedelta(minutes=4))
                 view = await personal_period(db, group_id, users[1], WEEK, WEEK + timedelta(days=6))
-                assert {row["subject"] for row in view["lessons"]} == {"Общий предмет", "Иностранный язык"}
+                assert {row["subject"] for row in view["lessons"]} == {
+                    "Общий предмет",
+                    "Иностранный язык",
+                }
         finally:
             await engine.dispose()
 
@@ -832,7 +848,6 @@ def test_changed_teacher_and_room_do_not_reuse_stale_online_link(tmp_path):
             await engine.dispose()
 
     asyncio.run(scenario())
-
 
 
 def test_connected_account_cannot_be_covered_before_own_lk_read(tmp_path):

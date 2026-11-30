@@ -317,8 +317,7 @@ async def materialize_verified_facts(db, group_id, source_user_id, week_start, *
         # If a complete source contains only unverified subgroup hints or is
         # empty, it cannot prove fresh coverage for a compatible account.
         has_evidence = own_count > 0 and any(
-            row["source_scope"] == "subgroup" or not row.get("choice_generic")
-            for row in eligible
+            row["source_scope"] == "subgroup" or not row.get("choice_generic") for row in eligible
         )
         if receipt is not None and not has_evidence:
             await db.delete(receipt)
