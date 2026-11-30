@@ -118,7 +118,6 @@ def test_captcha_and_hidden_script_group_do_not_pass():
         extract_public_schedule(f"<script>{CODE}</script><body>Вход</body>", CODE, MON, SUN)
 
 
-
 def test_public_scroll_reaches_stable_bottom():
     class Page:
         top = 0
@@ -153,7 +152,6 @@ def test_public_scroll_timeout_is_not_complete():
         asyncio.run(scroll_public_page(Page(), max_steps=3, settle_ms=0))
 
 
-
 def test_public_group_slots_do_not_publish_elective_variants():
     name = "Элективные дисциплины по физической культуре и спорту"
     html = page(
@@ -180,3 +178,15 @@ def test_public_observed_dates_do_not_invent_requested_coverage():
         + "<h2>01.12.2026 Вторник</h2>"
     )
     assert observed_public_days(html) == (date(2026, 11, 30), date(2026, 12, 1))
+
+
+def test_public_group_slots_redact_every_variant_if_one_has_subgroup_marker():
+    html = page(
+        "<h2>11/2/2026 Понедельник</h2>"
+        + card("305", "Английский язык", "Практические занятия", "Иванова")
+        + "<div>Подгруппа 1</div>"
+        + card("306", "Английский язык", "Практические занятия", "Петров")
+    )
+    public = public_group_slots(extract_public_schedule(html, CODE, MON, SUN))
+    assert len(public.lessons) == 1
+    assert public.lessons[0].teacher is None and public.lessons[0].room is None

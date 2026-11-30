@@ -61,13 +61,23 @@ def public_group_slots(snapshot: WeekSnapshot) -> WeekSnapshot:
     Keep raw extraction unchanged for diagnostics. Do not select any of the
     public elective teachers, rooms, streams or upstream variant IDs.
     """
+    rows = list(snapshot.indexed().values())
+
+    def slot(row):
+        return (row.day, row.starts, row.ends, normalized(row.subject))
+
+    # If only one of several parallel rows is marked as a subgroup,
+    # redact the whole slot rather than leave an arbitrary other variant.
+    choice_keys = {
+        slot(row) for row in rows if is_choice_subject(row.subject) or row.subgroup_hint
+    }
     shared = {}
     ordinary = []
-    for row in snapshot.indexed().values():
-        if not is_choice_subject(row.subject) and not row.subgroup_hint:
+    for row in rows:
+        key = slot(row)
+        if key not in choice_keys:
             ordinary.append(row)
             continue
-        key = (row.day, row.starts, row.ends, normalized(row.subject))
         old = shared.get(key)
         shared[key] = ExternalLesson(
             day=row.day,
@@ -148,7 +158,6 @@ def extract_public_schedule(
         lessons[row.identity()] = row
 
     return WeekSnapshot(code, week_start, week_end, tuple(lessons.values()))
-
 
 
 async def scroll_public_page(page, *, max_steps: int = 120, settle_ms: int = 350):
