@@ -8,8 +8,8 @@ from sqlalchemy import case, func, select, text, update
 from sqlalchemy.orm import aliased
 
 from studgroup.models import (
-    GroupScheduleSource,
     Group,
+    GroupScheduleSource,
     Membership,
     MemberSubgroup,
     RanepaCrawlJob,

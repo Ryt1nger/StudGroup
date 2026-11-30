@@ -246,9 +246,10 @@ async def verified_public_period(db, group_id, start, end):
 async def claim_public_group(db, now=None):
     """Claim the least recently attempted academic group under the LK claim fence."""
     now = now or datetime.now(UTC)
-    if db.get_bind().dialect.name == "postgresql":
-        if not await db.scalar(text("SELECT pg_try_advisory_xact_lock(832610069)")):
-            return None
+    if db.get_bind().dialect.name == "postgresql" and not await db.scalar(
+        text("SELECT pg_try_advisory_xact_lock(832610069)")
+    ):
+        return None
     if await db.scalar(
         select(GroupScheduleSource.group_id)
         .where(GroupScheduleSource.scan_claimed_at >= now - PUBLIC_SCAN_LEASE)
@@ -324,8 +325,12 @@ async def finish_public_group(db, group_id, code, token, *, group_uuid=None, wee
         source.upstream_group_uuid = group_uuid
         for week in weeks:
             await remember_snapshot(
-                db, group_id, week, checked_at=now,
-                source_complete=True, expected_uuid=group_uuid,
+                db,
+                group_id,
+                week,
+                checked_at=now,
+                source_complete=True,
+                expected_uuid=group_uuid,
             )
         source.sync_enabled = True
     else:

@@ -212,6 +212,8 @@ def personal_student_rows(personal, additional=()):
             if not active:
                 continue
             selected = _generic_choice(active[0])
+            if active[0].get("schedule_source"):
+                selected["schedule_source"] = active[0]["schedule_source"]
             # Ambiguous verified own data is not a reason to guess from memory.
             remembered = _remembered_choice(personal, active[0]) if not own else None
             if remembered:
@@ -1188,6 +1190,25 @@ def overlay_verified_public(personal, public_rows, covered_dates):
                     remembered = _remembered_choice(personal, row)
                     if remembered:
                         base.update(remembered)
+        # Existing cached links are usable only on matching verified own
+        # occurrences with the same room and teacher; never establish format.
+        if not base.get("cancelled") and not _physical_location(base.get("room")):
+            matches = [
+                item
+                for item in own_rows
+                if item.get("personal_verified")
+                and not item.get("cancelled")
+                and _choice_slot(item, configured) == key
+                and normalized(item.get("teacher")) == normalized(base.get("teacher"))
+                and normalized(item.get("room")) == normalized(base.get("room"))
+            ]
+            if len(matches) == 1 and normalized(base.get("room")):
+                meeting = matches[0].get("online_url")
+                course = matches[0].get("course_url")
+                if meeting and _safe_link(meeting):
+                    base["online_url"] = meeting
+                if course and _safe_course(course) and base.get("room") == "СДО":
+                    base["course_url"] = course
         result.append(base)
     covered = set(personal.get("covered_dates", ())) | dates
     return {
@@ -1241,7 +1262,11 @@ def schedule_projection(personal, group, *, additional=(), keep_choice=False):
                 if _physical_location(row.get("room"))
                 else row.get("course_url"),
                 "status": "cancelled" if row.get("cancelled") else "scheduled",
-                **({"schedule_source": row["schedule_source"]} if row.get("schedule_source") else {}),
+                **(
+                    {"schedule_source": row["schedule_source"]}
+                    if row.get("schedule_source")
+                    else {}
+                ),
                 **({"choice_slot": True} if keep_choice and row.get("choice_slot") else {}),
             }
         )

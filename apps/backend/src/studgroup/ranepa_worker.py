@@ -1415,11 +1415,14 @@ async def run_forever(settings: Settings):
                     # LK owns the browser while its queue has due accounts. Public
                     # work happens only at an idle safe point of the same worker.
                     if (
-                        status == "idle"
+                        status in {"idle", "paused"}
                         and settings.ranepa_public_scan_enabled
                         and not await active_run(engine)
+                        and (await read_intent(engine, "sdo", settings.ranepa_crawl_enabled)).enabled
                     ):
-                        status = await scan_public_once(engine, today)
+                        public_status = await scan_public_once(engine, today)
+                        if public_status != "idle":
+                            status = public_status
                     heartbeat()
                     if status == "paused":
                         await gate.failed(generation, "captcha_guard_paused")

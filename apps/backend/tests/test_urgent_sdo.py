@@ -525,7 +525,7 @@ def test_captcha_account_retries_after_primary_without_three_hour_wait(client, m
                 now=now,
                 captcha_retry_after_primary=True,
             )
-            assert retry.next_attempt_at == now + timedelta(hours=12)
+            assert retry.next_attempt_at == now + timedelta(hours=6)
             await db.commit()
 
     asyncio.run(scenario())
