@@ -732,8 +732,9 @@ async def today(
     )
     end_date = selected_date if day == "tomorrow" else current_date + timedelta(days=31)
     published = await schedule_data(selected_date, end_date, group, db)
-    if not personal_enabled:
-        published["lessons"] = subgroups.visible_lessons(published["lessons"], hidden)
+    # Preserve the legacy editor calendar's subgroup visibility until the
+    # verified public snapshot is connected as the group-wide input.
+    published["lessons"] = subgroups.visible_lessons(published["lessons"], hidden)
     coverage = await db.scalar(
         select(SchedulePattern.id)
         .where(

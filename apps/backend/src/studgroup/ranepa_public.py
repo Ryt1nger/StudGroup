@@ -101,3 +101,35 @@ def extract_public_schedule(
         lessons[row.identity()] = row
 
     return WeekSnapshot(code, week_start, week_end, tuple(lessons.values()))
+
+
+
+async def scroll_public_page(page, *, max_steps: int = 120, settle_ms: int = 350):
+    """Bounded read-only scroll; fail closed if the bottom never stabilizes.
+
+    This is a browser probe, not proof of date coverage or of a full DOM.
+    In particular a virtualized calendar may require card-by-card capture.
+    """
+    await page.evaluate("window.scrollTo(0, 0)")
+    previous = None
+    stable = 0
+    for _ in range(max_steps):
+        await page.wait_for_timeout(settle_ms)
+        position = await page.evaluate(
+            """() => {
+                const root = document.scrollingElement || document.documentElement;
+                return {top: root.scrollTop, height: root.scrollHeight,
+                        viewport: root.clientHeight};
+            }"""
+        )
+        bottom = position["top"] + position["viewport"] >= position["height"] - 2
+        if bottom and position == previous:
+            stable += 1
+            if stable >= 2:
+                return
+        else:
+            stable = 0
+        previous = position
+        if not bottom:
+            await page.evaluate("window.scrollBy(0, Math.max(100, innerHeight * 0.75))")
+    raise SourceAccessError("public_scroll_incomplete")

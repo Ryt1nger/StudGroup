@@ -7,6 +7,7 @@ import json
 import re
 from dataclasses import dataclass
 from html.parser import HTMLParser
+from urllib.parse import urlencode
 from uuid import UUID
 
 import httpx
@@ -17,6 +18,12 @@ from studgroup.ranepa_schedule import group_code, normalized
 SCHEDULE_URL = "https://my.ranepa.ru/schedule/"
 MAX_PAGE_BYTES = 2_000_000
 TIME_RANGE = re.compile(r"\b\d{1,2}\s*:\s*\d{2}\s*-\s*\d{1,2}\s*:\s*\d{2}\b")
+
+
+def public_group_url(internal_group_uuid: UUID) -> str:
+    """Canonical link observed in the academic-group public schedule UI."""
+    params = {"type": "schedule", "by": "agroup", "f": str(internal_group_uuid)}
+    return SCHEDULE_URL + "?" + urlencode(params)
 
 
 class SourceAccessError(RuntimeError):
@@ -73,7 +80,6 @@ async def fetch_public_page(
 ) -> tuple[PublicProbe, str]:
     """Read and check source once; raw HTML must never be logged or published."""
     code = group_code(expected_group_code)
-    params = {"by": "group", "f": str(internal_group_uuid), "type": "schedule"}
     owned = client is None
     if owned:
         client = httpx.AsyncClient(
@@ -85,7 +91,7 @@ async def fetch_public_page(
         )
     try:
         try:
-            response = await client.get(SCHEDULE_URL, params=params)
+            response = await client.get(public_group_url(internal_group_uuid))
         except httpx.HTTPError:
             raise SourceAccessError("source_unreachable") from None
         if response.status_code in {401, 403}:

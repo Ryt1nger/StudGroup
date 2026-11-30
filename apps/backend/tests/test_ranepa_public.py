@@ -1,11 +1,12 @@
 """Validate visible-card extraction against representative RANEPA page structure."""
 
+import asyncio
 from datetime import date
 
 import pytest
 
 from studgroup.ranepa_probe import SourceAccessError
-from studgroup.ranepa_public import extract_public_schedule
+from studgroup.ranepa_public import extract_public_schedule, scroll_public_page
 
 MON = date(2026, 11, 2)
 SUN = date(2026, 11, 8)
@@ -110,3 +111,38 @@ def test_captcha_and_hidden_script_group_do_not_pass():
         extract_public_schedule(page("<div>reCAPTCHA</div>"), CODE, MON, SUN)
     with pytest.raises(SourceAccessError, match="group_identity_not_confirmed"):
         extract_public_schedule(f"<script>{CODE}</script><body>Вход</body>", CODE, MON, SUN)
+
+
+
+def test_public_scroll_reaches_stable_bottom():
+    class Page:
+        top = 0
+
+        async def evaluate(self, script):
+            if script.startswith("window.scrollTo"):
+                self.top = 0
+            elif script.startswith("window.scrollBy"):
+                self.top = min(self.top + 75, 200)
+            else:
+                return {"top": self.top, "height": 300, "viewport": 100}
+
+        async def wait_for_timeout(self, _ms):
+            pass
+
+    page = Page()
+    asyncio.run(scroll_public_page(page, settle_ms=0))
+    assert page.top == 200
+
+
+def test_public_scroll_timeout_is_not_complete():
+    class Page:
+        async def evaluate(self, script):
+            if script.startswith("window."):
+                return None
+            return {"top": 0, "height": 300, "viewport": 100}
+
+        async def wait_for_timeout(self, _ms):
+            pass
+
+    with pytest.raises(SourceAccessError, match="public_scroll_incomplete"):
+        asyncio.run(scroll_public_page(Page(), max_steps=3, settle_ms=0))

@@ -9,15 +9,16 @@ import asyncio
 import json
 from datetime import date, datetime, timedelta
 from urllib.parse import urlparse
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright
 
 from studgroup.ranepa_discovery import exact_code_match
-from studgroup.ranepa_probe import SourceAccessError
+from studgroup.ranepa_probe import SourceAccessError, public_group_url
 from studgroup.ranepa_proxy import current_proxy_url, playwright_proxy_settings
-from studgroup.ranepa_public import extract_public_schedule
+from studgroup.ranepa_public import extract_public_schedule, scroll_public_page
 from studgroup.ranepa_schedule import group_code, normalized
 from studgroup.ranepa_ui import page_status, source_diagnostics
 
@@ -63,9 +64,11 @@ async def select_group_in_interface(page, code: str) -> str:
     return "group_controls_not_found"
 
 
-async def inspect(mode: str, code: str, week_start: date) -> dict:
+async def inspect(
+    mode: str, code: str, week_start: date, *, group_uuid: UUID | None = None
+) -> dict:
     """Follow the browser UI but fail closed on identity, login and challenge pages."""
-    url = SOURCES[mode]
+    url = public_group_url(group_uuid) if mode == "public" and group_uuid else SOURCES[mode]
     async with async_playwright() as playwright:
         proxy_url = current_proxy_url()
         options = {"proxy": playwright_proxy_settings(proxy_url)} if proxy_url else {}
@@ -79,7 +82,7 @@ async def inspect(mode: str, code: str, week_start: date) -> dict:
                 return {"mode": mode, "status": "network_unavailable"}
             if urlparse(page.url).hostname not in ALLOWED_HOSTS:
                 return {"mode": mode, "status": "unexpected_redirect"}
-            if mode == "public":
+            if mode == "public" and group_uuid is None:
                 await select_group_in_interface(page, code)
             try:
                 text = await page.locator("body").inner_text(timeout=5000)
@@ -105,9 +108,10 @@ async def inspect(mode: str, code: str, week_start: date) -> dict:
             if normalized(code) not in normalized(text):
                 return {"mode": mode, "status": "group_identity_unverified", **stats}
             try:
-                snapshot = extract_public_schedule(
-                    await page.content(), code, week_start, week_start + timedelta(days=6)
-                )
+                if mode == "public":
+                    await scroll_public_page(page)
+                end = week_start + timedelta(days=13 if mode == "public" else 6)
+                snapshot = extract_public_schedule(await page.content(), code, week_start, end)
             except SourceAccessError:
                 return {"mode": mode, "status": "unrecognized_schedule_layout", **stats}
             lessons = list(snapshot.indexed().values())
@@ -119,6 +123,8 @@ async def inspect(mode: str, code: str, week_start: date) -> dict:
                 "complete": False,
                 "group_code": code,
                 "week_start": week_start.isoformat(),
+                "week_end": snapshot.week_end.isoformat(),
+                "observed_lesson_dates": sorted({row.day.isoformat() for row in lessons}),
                 "lesson_count": len(lessons),
                 "lessons": [
                     {
@@ -141,13 +147,16 @@ def main() -> None:
     parser.add_argument("--mode", choices=SOURCES, default="cabinet")
     parser.add_argument("--group-code", required=True)
     parser.add_argument("--week-start", type=date.fromisoformat)
+    parser.add_argument("--group-uuid", type=UUID)
     args = parser.parse_args()
     code = group_code(args.group_code)
     today = datetime.now(ZoneInfo("Europe/Moscow")).date()
     week_start = args.week_start or today - timedelta(days=today.weekday())
     if week_start.weekday() != 0:
         parser.error("week_start must be Monday")
-    result = asyncio.run(inspect(args.mode, code, week_start))
+    if args.group_uuid and args.mode != "public":
+        parser.error("--group-uuid requires --mode public")
+    result = asyncio.run(inspect(args.mode, code, week_start, group_uuid=args.group_uuid))
     print(json.dumps(result, ensure_ascii=False))
 
 
