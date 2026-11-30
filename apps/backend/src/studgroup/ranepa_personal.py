@@ -1133,8 +1133,7 @@ def overlay_verified_public(personal, public_rows, covered_dates):
     result = [
         {**row, "schedule_source": "lk_preliminary"}
         for row in own_rows
-        if row["day"] not in dates
-        or (row.get("personal_verified") and row.get("personal_only"))
+        if row["day"] not in dates or (row.get("personal_verified") and row.get("personal_only"))
     ]
     for row in public_rows:
         if row["day"] not in dates:
@@ -1220,8 +1219,16 @@ def schedule_projection(personal, group, *, additional=(), keep_choice=False):
                 .replace(tzinfo=zone)
                 .isoformat(),
                 "location": row["room"] or None,
-                **({"stream_label": row["stream_label"]} if row.get("choice_slot") and row.get("stream_label") else {}),
-                **({"personalization_source": row["personalization_source"]} if row.get("personalization_source") else {}),
+                **(
+                    {"stream_label": row["stream_label"]}
+                    if row.get("choice_slot") and row.get("stream_label")
+                    else {}
+                ),
+                **(
+                    {"personalization_source": row["personalization_source"]}
+                    if row.get("personalization_source")
+                    else {}
+                ),
                 "online_url": None if _physical_location(row.get("room")) else row["online_url"],
                 "course_url": None
                 if _physical_location(row.get("room"))

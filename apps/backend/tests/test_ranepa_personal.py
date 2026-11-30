@@ -1179,7 +1179,10 @@ def test_public_coverage_replaces_provisional_but_preserves_far_horizon():
             row("2026-12-01", "09:00:00", "История"),
             row("2026-12-01", "09:00:00", "Старая пара"),
             row(
-                "2026-12-01", "09:00:00", "Личный предмет", personal_verified=True,
+                "2026-12-01",
+                "09:00:00",
+                "Личный предмет",
+                personal_verified=True,
                 personal_only=True,
             ),
             row("2026-12-21", "09:00:00", "История"),

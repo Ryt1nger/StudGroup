@@ -294,9 +294,7 @@ async def revoke_sdo(
         profile.sdu_calendar_url = None
         profile.updated_at = datetime.now(UTC)
     await db.execute(
-        update(Membership)
-        .where(Membership.user_id == user.id)
-        .values(ranepa_choice_memory=None)
+        update(Membership).where(Membership.user_id == user.id).values(ranepa_choice_memory=None)
     )
     receipt(db, user.id, "sdo", "revoke", "webapp", settings)
     await db.commit()

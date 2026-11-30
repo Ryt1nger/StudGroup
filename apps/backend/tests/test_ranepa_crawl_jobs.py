@@ -376,7 +376,9 @@ def test_twelve_hour_cooldown_skips_account_at_week_boundary(tmp_path):
                 )
                 due = await claim_next(db, now=sunday + timedelta(hours=12))
                 assert due is not None and due.user_id == early.id
-                assert await finish(db, due.id, group.id, early.id, now=sunday + timedelta(hours=12))
+                assert await finish(
+                    db, due.id, group.id, early.id, now=sunday + timedelta(hours=12)
+                )
                 assert (
                     await claim_next(db, now=monday + timedelta(hours=12) - timedelta(seconds=1))
                     is None
