@@ -32,7 +32,6 @@ from studgroup.ranepa_schedule import (
     WeekSnapshot,
     has_unverified_subgroup_hint,
     normalized,
-    subgroup_choice_changed_since_check,
 )
 from studgroup.ranepa_storage import encode_rows
 from studgroup.subject_identity import match_key, subject_uuid
@@ -881,11 +880,8 @@ async def personal_with_group_fallback(db, group_id, user_id, start: date, end: 
         )
     ).all()
     by_member = {}
-    choice_updated = {}
     for row in choices:
         by_member.setdefault(row.membership_id, {})[row.split_id] = row.subgroup_id
-        choice_updated[(row.membership_id, row.split_id)] = row.updated_at
-    target_choices = by_member.get(target.id, {})
     splits = (await db.scalars(select(SubjectSplit).where(SubjectSplit.group_id == group_id))).all()
     own_weeks = set(
         (

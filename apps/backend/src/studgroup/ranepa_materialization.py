@@ -18,7 +18,12 @@ from studgroup.models import (
     RanepaPersonalSnapshot,
     SubjectSplit,
 )
-from studgroup.ranepa_personal import _safe_course, _safe_link, _split_for_ranepa_subject, is_choice_subject
+from studgroup.ranepa_personal import (
+    _safe_course,
+    _safe_link,
+    _split_for_ranepa_subject,
+    is_choice_subject,
+)
 from studgroup.ranepa_schedule import (
     has_unverified_subgroup_hint,
     normalized,
