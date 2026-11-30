@@ -26,21 +26,23 @@ export function scheduleCardLayout(cards: readonly ScheduleCardSize[], pxPerHour
   const ordered = cards.map((card, index) => ({ ...card, index }))
     .filter((card) => card.endMinute > card.startMinute)
     .sort((a, b) => a.startMinute - b.startMinute || a.index - b.index);
+  let clusterStart = 0;
   let clusterEnd = -Infinity;
   let bottom = -Infinity;
   const flush = () => {
-    const extra = bottom - clusterEnd * pxPerHour / 60;
+    const extra = bottom - (clusterEnd - clusterStart) * pxPerHour / 60;
     if (extra > 0.5 && Number.isFinite(extra)) expansions.push({ endMinute: clusterEnd, extra });
   };
   for (const card of ordered) {
     if (card.startMinute >= clusterEnd) {
       flush();
+      clusterStart = card.startMinute;
       clusterEnd = card.endMinute;
       bottom = -Infinity;
     } else {
       clusterEnd = Math.max(clusterEnd, card.endMinute);
     }
-    const nominalTop = card.startMinute * pxPerHour / 60;
+    const nominalTop = (card.startMinute - clusterStart) * pxPerHour / 60;
     const top = Math.max(nominalTop, bottom);
     offsets[card.index] = top - nominalTop;
     bottom = top + Math.max(0, card.height) + 4;
