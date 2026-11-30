@@ -112,7 +112,7 @@ async def request_ranepa_refresh(
             "next_attempt_at": existing.next_attempt_at,
             "queued": True,
         }
-    # A manual button cannot bypass the account-wide six-hour throttle.
+    # A manual button cannot bypass the account-wide twelve-hour throttle.
     if existing is not None and existing.finished_at is not None:
         finished = existing.finished_at
         if finished.tzinfo is None:

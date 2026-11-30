@@ -1027,6 +1027,77 @@ async def personal_with_group_fallback(db, group_id, user_id, start: date, end: 
     return result
 
 
+def overlay_verified_public(personal, public_rows, covered_dates):
+    """Replace only proven public coverage, never the farther LK horizon.
+
+    Input rows are normalized snapshot rows; only a caller with verified
+    complete date coverage may supply covered_dates. Individual-only lessons
+    must have explicit provenance, not simply be absent in public data.
+    """
+    dates = set(covered_dates)
+    if not dates:
+        return personal
+    configured = personal.get("choice_subjects", ())
+    own_rows = personal["lessons"]
+    result = [
+        {**row, "schedule_source": "lk_preliminary"}
+        for row in own_rows
+        if row["day"] not in dates
+        or (row.get("personal_verified") and row.get("personal_only"))
+    ]
+    for row in public_rows:
+        if row["day"] not in dates:
+            continue
+        base = {
+            **row,
+            "stream_label": row.get("subgroup_hint"),
+            "source_scope": "public",
+            "personal_verified": False,
+            "online_url": None,
+            "course_url": None,
+            "schedule_source": "public",
+        }
+        key = _choice_slot(base, configured)
+        if _choice_known(base, configured):
+            base = {
+                **_generic_choice(base),
+                "cancelled": bool(row.get("cancelled")),
+                "source_scope": "public",
+                "schedule_source": "public",
+            }
+            if not base["cancelled"]:
+                matches = [
+                    item
+                    for item in own_rows
+                    if item.get("personal_verified")
+                    and not item.get("choice_generic")
+                    and not item.get("cancelled")
+                    and _choice_slot(item, configured) == key
+                ]
+                signatures = {
+                    tuple(normalized(item.get(f)) for f in ("teacher", "room", "stream_label"))
+                    for item in matches
+                }
+                if len(signatures) == 1:
+                    base.update(
+                        {
+                            field: matches[0].get(field)
+                            for field in ("teacher", "room", "stream_label", "lesson_type")
+                        }
+                    )
+                    base["choice_generic"] = False
+                    base["personal_verified"] = True
+        result.append(base)
+    covered = set(personal.get("covered_dates", ())) | dates
+    return {
+        **personal,
+        "lessons": result,
+        "covered_dates": sorted(covered),
+        "public_covered_dates": sorted(dates),
+        "complete": len(covered) == (personal["end"] - personal["start"]).days + 1,
+    }
+
+
 def schedule_projection(personal, group, *, additional=(), keep_choice=False):
     """Existing app contract backed only by account-scoped or guarded peer rows."""
     zone = ZoneInfo(group.timezone)

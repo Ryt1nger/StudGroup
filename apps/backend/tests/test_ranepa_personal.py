@@ -1155,3 +1155,71 @@ def test_physical_room_does_not_inherit_old_online_link():
     lesson = schedule_with_group_fallback(personal, published, group)["lessons"][0]
     assert lesson["location"] == "Зеленый зал"
     assert lesson["online_url"] is None
+
+
+def test_public_coverage_replaces_provisional_but_preserves_far_horizon():
+    from studgroup.ranepa_personal import overlay_verified_public
+
+    def row(day, starts, subject, **fields):
+        return {
+            "day": day,
+            "starts": starts,
+            "ends": "12:00:00",
+            "subject": subject,
+            "teacher": "Иванов",
+            "room": "305",
+            "online_url": None,
+            **fields,
+        }
+
+    personal = {
+        "start": date(2026, 12, 1),
+        "end": date(2026, 12, 31),
+        "lessons": [
+            row("2026-12-01", "09:00:00", "История"),
+            row("2026-12-01", "09:00:00", "Старая пара"),
+            row(
+                "2026-12-01", "09:00:00", "Личный предмет", personal_verified=True,
+                personal_only=True,
+            ),
+            row("2026-12-21", "09:00:00", "История"),
+        ],
+    }
+    public = [row("2026-12-01", "10:40:00", "История", room="407")]
+    result = overlay_verified_public(personal, public, ["2026-12-01"])
+    assert {(r["day"], r["subject"], r["starts"]) for r in result["lessons"]} == {
+        ("2026-12-01", "История", "10:40:00"),
+        ("2026-12-01", "Личный предмет", "09:00:00"),
+        ("2026-12-21", "История", "09:00:00"),
+    }
+    assert not result["complete"]
+    assert overlay_verified_public(personal, [], []) is personal
+
+
+def test_public_choice_uses_only_exact_verified_own_variant():
+    from studgroup.ranepa_personal import overlay_verified_public
+
+    common = {
+        "day": "2026-12-01",
+        "starts": "10:40:00",
+        "ends": "12:00:00",
+        "subject": "Элективные дисциплины",
+        "teacher": "Чужой",
+        "room": "Бассейн",
+    }
+    personal = {
+        "start": date(2026, 12, 1),
+        "end": date(2026, 12, 1),
+        "lessons": [
+            {**common, "personal_verified": False},
+            {**common, "teacher": "Свой", "room": "Зал", "personal_verified": True},
+        ],
+    }
+    result = overlay_verified_public(personal, [common], [common["day"]])
+    assert len(result["lessons"]) == 1
+    assert result["lessons"][0]["teacher"] == "Свой"
+    assert result["lessons"][0]["room"] == "Зал"
+    personal["lessons"].pop()
+    result = overlay_verified_public(personal, [common], [common["day"]])
+    assert result["lessons"][0]["teacher"] is None
+    assert result["lessons"][0]["room"] is None

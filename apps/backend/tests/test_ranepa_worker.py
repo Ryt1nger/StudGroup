@@ -1183,8 +1183,9 @@ def test_failed_month_recheck_after_captcha_is_not_called_site_outage(monkeypatc
 
 
 @pytest.mark.parametrize("future_month_available", [True, False])
+@pytest.mark.parametrize("lms_enrichment_enabled", [True, False])
 def test_bounded_optional_sdo_discovery_never_invalidates_six_committed_weeks(
-    monkeypatch, future_month_available
+    monkeypatch, future_month_available, lms_enrichment_enabled
 ):
     from studgroup.ranepa_crawl_trace import CrawlTrace
 
@@ -1253,6 +1254,7 @@ def test_bounded_optional_sdo_discovery_never_invalidates_six_committed_weeks(
         )
 
     async def exits(*args, **kwargs):
+        assert lms_enrichment_enabled
         await asyncio.Event().wait()  # Never finishes; budget MUST cancel it.
 
     async def save(db, group_id, user_id, snapshot, **kwargs):
@@ -1283,6 +1285,7 @@ def test_bounded_optional_sdo_discovery_never_invalidates_six_committed_weeks(
             date(2026, 11, 24),
             trace=trace,
             stats=stats,
+            lms_enrichment_enabled=lms_enrichment_enabled,
         )
     )
     assert months == [(2026, 11), (2026, 12), (2027, 1)]
@@ -1292,7 +1295,7 @@ def test_bounded_optional_sdo_discovery_never_invalidates_six_committed_weeks(
     assert saved == [date(2026, 11, 23) + timedelta(weeks=i) for i in range(expected_count)]
     if future_month_available:
         assert trace.events[-1]["step"] == "schedule_verified"
-    assert any(e["step"] == "sdo_exits_timed_out" for e in trace.events)
+    assert any(e["step"] == "sdo_exits_timed_out" for e in trace.events) == lms_enrichment_enabled
 
 
 def test_account_timeout_preserves_complete_snapshots(monkeypatch):
