@@ -174,9 +174,11 @@ export function LessonScreen() {
     [ru.schedule.lesson.date, formatLongDay(lesson.starts_at, timeZone)],
     [ru.schedule.lesson.time, range],
     ...(minutes > 0 ? [[ru.schedule.lesson.duration, ru.schedule.lesson.durationValue(minutes)] as [string, string]] : []),
+    ...(lesson.stream_label ? [['Учебный поток', lesson.stream_label] as [string, string]] : []),
     ...(lesson.teacher ? [[ru.schedule.lesson.teacher, lesson.teacher] as [string, string]] : []),
     ...(lesson.location || online ? [[ru.schedule.lesson.location, online ? 'Онлайн' : lesson.location!] as [string, string]] : []),
-    [ru.schedule.lesson.status, lesson.status === 'cancelled' ? 'Отменена' : ru.schedule.lesson.statusScheduled],
+    [ru.schedule.lesson.status, lesson.status === 'cancelled' ? 'Отменена' : lesson.schedule_source === 'lk_preliminary' ? 'Предварительно' : ru.schedule.lesson.statusScheduled],
+    ...(lesson.personalization_source === 'memory' ? [['Подгруппа', 'Последние подтверждённые данные ЛК'] as [string, string]] : []),
   ];
 
   return (

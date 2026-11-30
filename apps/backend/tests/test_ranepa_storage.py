@@ -15,10 +15,18 @@ from studgroup.models import (
     GroupOfficialSubject,
     GroupScheduleSnapshot,
     GroupScheduleSource,
+    Membership,
     SchedulePattern,
+    User,
 )
 from studgroup.ranepa_schedule import ExternalLesson, WeekSnapshot
-from studgroup.ranepa_storage import configure_source, remember_snapshot, verified_public_period
+from studgroup.ranepa_storage import (
+    claim_public_group,
+    configure_source,
+    finish_public_group,
+    remember_snapshot,
+    verified_public_period,
+)
 
 CODE = "Э-ОБ-385-04-26-02"
 INTERNAL_ID = UUID("00000000-0000-4000-8000-000000000001")
@@ -220,6 +228,54 @@ def test_public_projection_requires_opt_in_and_verified_coverage(tmp_path):
                 assert await verified_public_period(
                     db, group.id, week.week_start, week.week_end
                 ) == ([], [])
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_public_queue_claim_is_exclusive_and_failure_keeps_snapshot(tmp_path):
+    async def scenario():
+        engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/queue.db")
+        try:
+            async with engine.begin() as connection:
+                await connection.run_sync(Base.metadata.create_all)
+            async with AsyncSession(engine) as db:
+                group = Group(
+                    id=uuid4(), telegram_chat_id=-96011, name="Test", timezone="Europe/Moscow"
+                )
+                user = User(id=uuid4(), telegram_user_id=96011, display_name="Test")
+                db.add_all([group, user])
+                await db.flush()
+                db.add(
+                    Membership(
+                        group_id=group.id, user_id=user.id, role="student", status="active"
+                    )
+                )
+                await configure_source(db, group.id, CODE, INTERNAL_ID)
+                week = make_week()
+                await remember_snapshot(
+                    db, group.id, week, source_complete=True, expected_uuid=INTERNAL_ID
+                )
+                source = await db.get(GroupScheduleSource, group.id)
+                source.sync_enabled = True
+                source.last_checked_at = None
+                await db.flush()
+                target = await claim_public_group(db)
+                assert target is not None
+                assert await claim_public_group(db) is None
+                group_id, code, _, token = target
+                assert not await finish_public_group(
+                    db, group_id, code, uuid4(), error="source_unavailable"
+                )
+                assert await finish_public_group(
+                    db, group_id, code, token, error="source_unavailable"
+                )
+                rows, covered = await verified_public_period(
+                    db, group_id, week.week_start, week.week_end
+                )
+                assert len(rows) == 1 and len(covered) == 7
+                assert await claim_public_group(db) is None
         finally:
             await engine.dispose()
 

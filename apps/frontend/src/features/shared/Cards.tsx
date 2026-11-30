@@ -155,7 +155,7 @@ export function DlCard({ item, timeZone, nowMs, archive = false }: { item: Acade
 export function LessonRow({ lesson, timeZone, nowMs, showDate = false }: { lesson: LessonOccurrence; timeZone: string; nowMs: number; showDate?: boolean }) {
   const link = useRowLink(`/schedule/lesson/${encodeURIComponent(lesson.id)}`);
   const now = Date.parse(lesson.starts_at) <= nowMs && nowMs < Date.parse(lesson.ends_at);
-  const place = [lesson.location, lesson.teacher].filter(Boolean).join(' · ');
+  const place = [lesson.schedule_source === 'lk_preliminary' ? 'Предварительно' : null, lesson.stream_label, lesson.location, lesson.teacher].filter(Boolean).join(' · ');
   return (
     <article className={clsx('task lrow', now && 'nowlesson')} style={subjectStyle(lesson.subject)} aria-label={`Открыть пару: ${lesson.subject}`} {...link}>
       <span className="bar" />

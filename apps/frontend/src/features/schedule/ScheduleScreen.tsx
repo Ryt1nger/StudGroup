@@ -84,7 +84,7 @@ function Event({ lesson, timeZone, nowMs, isToday, timelineY }: { lesson: Lesson
       state={{ lesson, timeZone }}
       title={lesson.subject}
       when={`${from} – ${to}`}
-      meta={[online ? 'Онлайн' : lesson.location, lesson.teacher].filter(Boolean).join(' · ')}
+      meta={[lesson.schedule_source === 'lk_preliminary' ? 'Предварительно' : null, lesson.stream_label, online ? 'Онлайн' : lesson.location, lesson.teacher].filter(Boolean).join(' · ')}
       badge={joinNow ? <JoinBadge url={online} /> : null}
       accessory={online ? <i className="vid"><Ic name="video" size={14} /></i> : null}
     />
@@ -132,7 +132,7 @@ export function ScheduleScreen() {
   const key = selected >= 0 ? selectedKey : days[0]!;
   const lessons = data ? lessonsOfDay(data.lessons, key, timeZone) : [];
   const lessonSignature = lessons.map((lesson) =>
-    [lesson.id, lesson.starts_at, lesson.ends_at, lesson.subject, lesson.location, lesson.teacher, lesson.online_url].join(':'),
+    [lesson.id, lesson.starts_at, lesson.ends_at, lesson.subject, lesson.location, lesson.teacher, lesson.online_url, lesson.schedule_source, lesson.stream_label].join(':'),
   ).join('|');
   const expansions = layout.key === key ? layout.expansions : [];
   const timelineY = (minute: number) => scheduleY(minute, PX, expansions);
