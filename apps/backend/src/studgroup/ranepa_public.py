@@ -5,9 +5,12 @@ that the source returned every lesson in the requested week.
 """
 
 import re
-from datetime import date, time
+from datetime import date, time, timedelta
+from html import escape
+from urllib.parse import parse_qs, urlsplit
+from uuid import UUID
 
-from studgroup.ranepa_probe import SourceAccessError, _VisibleText
+from studgroup.ranepa_probe import SourceAccessError, _VisibleText, public_group_url
 from studgroup.ranepa_schedule import (
     ExternalLesson,
     WeekSnapshot,
@@ -188,3 +191,81 @@ async def scroll_public_page(page, *, max_steps: int = 120, settle_ms: int = 350
         if not bottom:
             await page.evaluate("window.scrollBy(0, Math.max(100, innerHeight * 0.75))")
     raise SourceAccessError("public_scroll_incomplete")
+
+
+def verified_public_weeks(html: str, code: str, today: date) -> tuple[WeekSnapshot, ...]:
+    """Fail closed: no replacement until all 14 calendar dates are observed.
+
+    This conservative candidate contract must be calibrated against the real DOM.
+    A preview can be useful while not satisfying the authoritative contract.
+    """
+    days = observed_public_days(html)
+    if len(days) != 14:
+        raise SourceAccessError("public_date_coverage_unverified")
+    start = days[0]
+    if (
+        start.weekday() != 0
+        or days != tuple(start + timedelta(days=i) for i in range(14))
+        or not start <= today <= days[-1]
+    ):
+        raise SourceAccessError("public_date_coverage_unverified")
+    raw = extract_public_schedule(html, code, start, days[-1])
+    parser = _VisibleText()
+    parser.feed(html)
+    # A range-shaped visible card with no parsed subject must not disappear.
+    # Duplicate labels cause a conservative rejection rather than a false cancel.
+    clock_count = sum(bool(LESSON_TIME_RE.fullmatch(chunk.strip())) for chunk in parser.chunks)
+    if clock_count != len(raw.lessons) or not raw.lessons:
+        raise SourceAccessError("public_card_coverage_unverified")
+    public = public_group_slots(raw)
+    return tuple(
+        WeekSnapshot(
+            public.group_code,
+            monday,
+            monday + timedelta(days=6),
+            tuple(row for row in public.lessons if monday <= row.day <= monday + timedelta(days=6)),
+        )
+        for monday in (start, start + timedelta(days=7))
+    )
+
+
+async def read_public_browser(page, code: str, group_uuid: UUID, today: date):
+    """Read the rendered public page without clicking alternative lesson variants."""
+    response = await page.goto(
+        public_group_url(group_uuid), wait_until="domcontentloaded", timeout=25000
+    )
+    if response is None or response.status != 200:
+        raise SourceAccessError("source_http_error")
+    url = urlsplit(page.url)
+    params = parse_qs(url.query)
+    if (
+        url.scheme != "https"
+        or url.hostname != "my.ranepa.ru"
+        or params.get("by") != ["agroup"]
+        or params.get("f") != [str(group_uuid)]
+    ):
+        raise SourceAccessError("group_identity_not_confirmed")
+    await page.wait_for_timeout(1500)
+    await scroll_public_page(page)
+    # Rendered text nodes preserve field boundaries while ignoring hidden
+    # alternate cards, scripts and templates. Offscreen visible DOM is retained.
+    chunks = await page.evaluate(
+        """() => {
+            const result = [];
+            const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+            for (let node; (node = walker.nextNode());) {
+                const parent = node.parentElement;
+                if (!parent || !node.textContent.trim()) continue;
+                if (parent.closest('script,style,noscript,svg,[hidden],[aria-hidden="true"]')) continue;
+                if (!parent.getClientRects().length) continue;
+                const style = getComputedStyle(parent);
+                if (style.visibility !== 'visible' || style.display === 'none') continue;
+                result.push(node.textContent.trim());
+            }
+            return result;
+        }"""
+    )
+    html = "".join(f"<div>{escape(chunk)}</div>" for chunk in chunks)
+    if len(html.encode()) > 2_000_000:
+        raise SourceAccessError("response_too_large")
+    return verified_public_weeks(html, code, today)

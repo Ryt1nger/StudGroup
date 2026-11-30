@@ -62,6 +62,8 @@ class GroupScheduleSource(Base):
     last_success_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_error: Mapped[str | None] = mapped_column(String(80))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    scan_claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    scan_token: Mapped[uuid.UUID | None] = mapped_column(Uuid)
 
 
 class GroupScheduleSnapshot(Base):

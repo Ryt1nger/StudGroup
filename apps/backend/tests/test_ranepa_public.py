@@ -1,7 +1,7 @@
 """Validate visible-card extraction against representative RANEPA page structure."""
 
 import asyncio
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 
@@ -11,6 +11,7 @@ from studgroup.ranepa_public import (
     observed_public_days,
     public_group_slots,
     scroll_public_page,
+    verified_public_weeks,
 )
 
 MON = date(2026, 11, 2)
@@ -190,3 +191,22 @@ def test_public_group_slots_redact_every_variant_if_one_has_subgroup_marker():
     public = public_group_slots(extract_public_schedule(html, CODE, MON, SUN))
     assert len(public.lessons) == 1
     assert public.lessons[0].teacher is None and public.lessons[0].room is None
+
+
+def test_public_complete_window_is_based_on_observed_dates_not_assumed_dates():
+    labels = (
+        "Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье"
+    )
+    start = date(2026, 11, 30)
+    days = [
+        f"<h2>{day:%d.%m.%Y} {labels[day.weekday()]}</h2>"
+        + (card("305", "История", "Лекционные занятия", "Иванов") if i == 0 else "")
+        for i in range(14)
+        for day in [start + timedelta(days=i)]
+    ]
+    snapshots = verified_public_weeks(page("".join(days)), CODE, start)
+    assert len(snapshots) == 2
+    assert snapshots[0].week_start == start
+    assert snapshots[1].week_end == start + timedelta(days=13)
+    with pytest.raises(SourceAccessError, match="public_date_coverage_unverified"):
+        verified_public_weeks(page("".join(days[:-1])), CODE, start)

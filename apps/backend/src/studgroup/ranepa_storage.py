@@ -50,8 +50,17 @@ async def configure_source(db, group_id, code: str, upstream_uuid: UUID | None =
         source.last_success_at = None
         source.last_checked_at = None
         source.last_error = None
-    elif upstream_uuid is not None:
+        source.scan_claimed_at = None
+        source.scan_token = None
+    elif upstream_uuid is not None and source.upstream_group_uuid != upstream_uuid:
+        # A new upstream identity requires revalidation, even with the same code.
         source.upstream_group_uuid = upstream_uuid
+        source.sync_enabled = False
+        source.scan_claimed_at = None
+        source.scan_token = None
+        await db.execute(
+            delete(GroupScheduleSnapshot).where(GroupScheduleSnapshot.group_id == group_id)
+        )
     if changed:
         # Old source metadata and snapshots must never migrate to a new cohort.
         await db.execute(
@@ -106,7 +115,13 @@ def encode_rows(snapshot: WeekSnapshot) -> str:
 
 
 async def remember_snapshot(
-    db, group_id, snapshot: WeekSnapshot, *, checked_at=None, source_complete=False, expected_uuid=None
+    db,
+    group_id,
+    snapshot: WeekSnapshot,
+    *,
+    checked_at=None,
+    source_complete=False,
+    expected_uuid=None,
 ):
     """Store a source snapshot; previews cannot become authoritative implicitly.
 

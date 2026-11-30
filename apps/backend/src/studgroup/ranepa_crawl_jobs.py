@@ -8,6 +8,7 @@ from sqlalchemy import case, func, select, text, update
 from sqlalchemy.orm import aliased
 
 from studgroup.models import (
+    GroupScheduleSource,
     Group,
     Membership,
     MemberSubgroup,
@@ -353,6 +354,13 @@ async def claim_next(
         # second browser even when another process has already committed.
         acquired = await db.scalar(text("SELECT pg_try_advisory_xact_lock(832610069)"))
         if not acquired:
+            return None
+        public_live = await db.scalar(
+            select(GroupScheduleSource.group_id)
+            .where(GroupScheduleSource.scan_claimed_at >= now - timedelta(minutes=3))
+            .limit(1)
+        )
+        if public_live is not None:
             return None
         live = await db.scalar(
             select(RanepaCrawlJob.id)
