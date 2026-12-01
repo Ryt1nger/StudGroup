@@ -17,8 +17,8 @@ from ranepa_auth_readonly import inspect
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from studgroup.legal import VERSION, document_hash
 from studgroup.main import Settings
-from studgroup.models import Group, UserProfile
 from studgroup.ranepa_browser import wait_for_captcha_resolution
 from studgroup.ranepa_captcha import configured_solver
 from studgroup.ranepa_credential_store import CredentialStoreUnavailable, configured_store
@@ -26,7 +26,6 @@ from studgroup.ranepa_login import normalize_sdo_login
 from studgroup.ranepa_rotate import solve_rotating_halves
 from studgroup.ranepa_schedule import group_code, normalized
 from studgroup.ranepa_worker import create_worker_engine
-from studgroup.urgent_sdo import eligible_candidates
 
 
 async def credentials(settings: Settings, code: str):
@@ -36,18 +35,47 @@ async def credentials(settings: Settings, code: str):
             if db.get_bind().dialect.name != "postgresql":
                 raise RuntimeError("postgres_required")
             await db.execute(text("SET TRANSACTION READ ONLY"))
-            candidates = await eligible_candidates(db, settings)
-            matches = []
-            for candidate in candidates:
-                group = await db.get(Group, candidate.group_id)
-                if group and normalized(group.academic_group_code) == normalized(code):
-                    matches.append((candidate, group))
+            # Use only columns present in production revision 0071. Importing
+            # ORM entities from the candidate revision would select 0072
+            # columns before the migration is intentionally applied.
+            candidates = (
+                await db.execute(
+                    text(
+                        """
+                        SELECT m.user_id, g.id AS group_id, g.academic_group_code,
+                               g.first_week_anchor, up.sdu_credential_id
+                        FROM memberships AS m
+                        JOIN groups AS g ON g.id = m.group_id
+                        JOIN user_profiles AS up ON up.user_id = m.user_id
+                        JOIN LATERAL (
+                            SELECT action, document_version, document_sha256
+                            FROM legal_consent_events
+                            WHERE user_id = m.user_id AND purpose = 'sdo'
+                            ORDER BY created_at DESC, id DESC
+                            LIMIT 1
+                        ) AS consent ON TRUE
+                        WHERE m.status = 'active'
+                          AND g.status = 'active'
+                          AND g.academic_group_code IS NOT NULL
+                          AND up.sdu_credential_id IS NOT NULL
+                          AND consent.action IN ('grant', 'accept')
+                          AND consent.document_version = :version
+                          AND consent.document_sha256 = :sha256
+                        """
+                    ),
+                    {"version": VERSION, "sha256": document_hash("sdo", settings)},
+                )
+            ).mappings()
+            matches = [
+                row
+                for row in candidates
+                if normalized(row["academic_group_code"]) == normalized(code)
+            ]
             if not matches:
                 raise RuntimeError("no_consented_account")
-            candidate, group = min(matches, key=lambda row: str(row[0].user_id))
-            profile = await db.get(UserProfile, candidate.user_id)
-            credential_id = profile.sdu_credential_id if profile else None
-            anchor = group.first_week_anchor
+            candidate = min(matches, key=lambda row: str(row["user_id"]))
+            credential_id = candidate["sdu_credential_id"]
+            anchor = candidate["first_week_anchor"]
             await db.rollback()
     finally:
         await engine.dispose()
@@ -110,7 +138,7 @@ async def run(args) -> dict:
         code,
         monday,
         False,
-        True,
+        not args.week_only,
         args.sdo,
         False,
         True,
@@ -137,6 +165,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--group-code", required=True)
     parser.add_argument("--sdo", action="store_true")
+    parser.add_argument("--week-only", action="store_true")
     parser.add_argument("--solve-captcha-once", action="store_true")
     args = parser.parse_args()
     try:
