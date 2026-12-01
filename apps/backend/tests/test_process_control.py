@@ -45,9 +45,7 @@ def test_public_and_lms_modes_are_independent_owner_controls(client):
     assert client.post(f"{ROOT}/ranepa_public/enable", headers=OWNER).status_code == 202
     assert client.post(f"{ROOT}/ranepa_lms/disable", headers=OWNER).status_code == 202
     assert client.post(f"{ROOT}/ranepa_public/restart", headers=OWNER).status_code == 422
-    rows = {
-        row["name"]: row for row in client.get(ROOT, headers=OWNER).json()["processes"]
-    }
+    rows = {row["name"]: row for row in client.get(ROOT, headers=OWNER).json()["processes"]}
     assert rows["ranepa_public"]["effective_enabled"] is True
     assert rows["ranepa_lms"]["effective_enabled"] is False
     assert rows["sdo"]["effective_enabled"] == settings.ranepa_crawl_enabled

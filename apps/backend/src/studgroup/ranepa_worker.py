@@ -1456,9 +1456,11 @@ async def run_forever(settings: Settings):
                     # work happens only at an idle safe point of the same worker.
                     if (
                         status in {"idle", "paused"}
-                        and (await read_intent(
-                            engine, "ranepa_public", settings.ranepa_public_scan_enabled
-                        )).enabled
+                        and (
+                            await read_intent(
+                                engine, "ranepa_public", settings.ranepa_public_scan_enabled
+                            )
+                        ).enabled
                         and not await active_run(engine)
                         and (
                             await read_intent(engine, "sdo", settings.ranepa_crawl_enabled)
@@ -1483,6 +1485,8 @@ async def run_forever(settings: Settings):
                     delay = (
                         15
                         if status == "idle"
+                        else 15
+                        if status == "paused" and modes["ranepa_public"].enabled
                         else 300
                         if status == "paused"
                         else settings.ranepa_crawl_pause_seconds

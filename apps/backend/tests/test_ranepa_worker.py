@@ -498,9 +498,17 @@ def test_worker_claims_only_connected_members_and_keeps_credentials_out_of_queue
                 assert "password" not in str(jobs[0].__dict__)
             seen = []
 
+            from studgroup.process_control import request_process
+
+            async with AsyncSession(engine) as db:
+                await request_process(db, "ranepa_lms", "disable")
+                await db.commit()
+            assert settings.ranepa_lms_enrichment_enabled is True
+
             async def fake_collect(
                 engine_, group_id, user_id, code, login, password, today, **kwargs
             ):
+                assert kwargs["lms_enrichment_enabled"] is False
                 assert kwargs["storage_state"] is None
                 assert kwargs["persist_session"] is None
                 seen.append((group_id, user_id, code, login, password))
@@ -951,7 +959,7 @@ def test_three_rucaptcha_attempts_precede_owner_fallback(
     assert reads == expected_attempts + 2
 
 
-@pytest.mark.parametrize("state", ["ambiguous", "identity_missing", "captcha_required"])
+@pytest.mark.parametrize("state", ["ambiguous", "identity_missing", "captcha_required", "lms_disabled"])
 def test_worker_persists_verified_schedule_without_mocking_writer(tmp_path, monkeypatch, state):
     """The browser is fake, but the SQLAlchemy snapshot writer is real."""
     from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
@@ -1041,6 +1049,7 @@ def test_worker_persists_verified_schedule_without_mocking_writer(tmp_path, monk
                 )
 
             async def exits(_context, result, *_args, **_kwargs):
+                assert state != "lms_disabled"
                 lesson = result.snapshot.lessons[0]
                 key = (
                     lesson.day.isoformat(),
@@ -1064,6 +1073,7 @@ def test_worker_persists_verified_schedule_without_mocking_writer(tmp_path, monk
                 "test",
                 "test",
                 date(2026, 11, 16),
+                lms_enrichment_enabled=state != "lms_disabled",
             )
             assert outcome == ("captcha" if state == "captcha_required" else None)
             async with AsyncSession(engine) as db:
@@ -1073,7 +1083,14 @@ def test_worker_persists_verified_schedule_without_mocking_writer(tmp_path, monk
 
                 rows = json.loads(stored.rows_json)
                 assert len(rows) == 1
-                assert rows[0]["link_state"] == state
+                assert rows[0]["link_state"] == (
+                    "not_checked" if state == "lms_disabled" else state
+                )
+                if state == "lms_disabled":
+                    snapshots = (
+                        await db.scalars(select(RanepaPersonalSnapshot))
+                    ).all()
+                    assert len(snapshots) == 6
         finally:
             await engine.dispose()
 

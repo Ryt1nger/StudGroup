@@ -34,9 +34,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.execute(
-        "DELETE FROM background_processes WHERE name IN ('ranepa_public', 'ranepa_lms')"
-    )
+    op.execute("DELETE FROM background_processes WHERE name IN ('ranepa_public', 'ranepa_lms')")
     with op.batch_alter_table("background_processes") as batch:
         batch.drop_constraint("background_process_name", type_="check")
         batch.create_check_constraint(

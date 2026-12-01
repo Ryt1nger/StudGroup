@@ -1389,7 +1389,10 @@ def test_owner_public_mode_enables_calendar_and_rolls_back_without_deleting_snap
     lesson = next(row for row in response.json()["lessons"] if row["subject"] == "Публичная дисциплина")
     assert client.get(f"/v1/lessons/{lesson['id']}/subject", headers=AUTH).status_code == 200
     assert client.post("/v1/admin/processes/ranepa_public/disable", headers=AUTH).status_code == 202
-    assert all(row["subject"] != "Публичная дисциплина" for row in client.get(url, headers=AUTH).json()["lessons"])
+    assert all(
+        row["subject"] != "Публичная дисциплина"
+        for row in client.get(url, headers=AUTH).json()["lessons"]
+    )
     assert settings.ranepa_schedule_view_enabled is False
     assert client.post("/v1/admin/processes/ranepa_public/enable", headers=AUTH).status_code == 202
 
