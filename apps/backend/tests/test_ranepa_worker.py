@@ -959,7 +959,9 @@ def test_three_rucaptcha_attempts_precede_owner_fallback(
     assert reads == expected_attempts + 2
 
 
-@pytest.mark.parametrize("state", ["ambiguous", "identity_missing", "captcha_required", "lms_disabled"])
+@pytest.mark.parametrize(
+    "state", ["ambiguous", "identity_missing", "captcha_required", "lms_disabled"]
+)
 def test_worker_persists_verified_schedule_without_mocking_writer(tmp_path, monkeypatch, state):
     """The browser is fake, but the SQLAlchemy snapshot writer is real."""
     from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
