@@ -1261,7 +1261,7 @@ def test_choice_memory_keeps_verified_stream_until_new_confirmed_choice():
     assert update_choice_memory(changed, snapshot("Футбол"), [], checked) == changed
 
 
-def test_public_alternative_slot_resolves_only_unique_own_lk_discipline():
+def test_public_alternative_slot_never_substitutes_another_subject_on_time_alone():
     from studgroup.ranepa_personal import overlay_verified_public
 
     base = {
@@ -1287,12 +1287,15 @@ def test_public_alternative_slot_resolves_only_unique_own_lk_discipline():
     }
     result = overlay_verified_public(personal, [base], [base["day"]])
     assert len(result["lessons"]) == 1
-    assert result["lessons"][0]["subject"] == own["subject"]
+    assert result["lessons"][0]["subject"] == base["subject"]
+    assert result["lessons"][0]["room"] is None
+    personal["lessons"] = [{**own, "subject": base["subject"]}]
+    result = overlay_verified_public(personal, [base], [base["day"]])
+    assert result["lessons"][0]["subject"] == base["subject"]
     assert result["lessons"][0]["room"] == "306"
     personal["lessons"] = [{**own, "personal_verified": False}]
     result = overlay_verified_public(personal, [base], [base["day"]])
-    assert result["lessons"][0]["subject"] == base["subject"]
-    assert result["lessons"][0]["room"] == "305"
+    assert result["lessons"][0]["room"] is None
 
 
 def test_cancelled_public_generic_slot_remains_visible_without_personal_details():
@@ -1404,3 +1407,48 @@ def test_owner_public_mode_enables_calendar_and_rolls_back_without_deleting_snap
             assert len(rows) == 1 and len(covered) == 7
 
     asyncio.run(retained())
+
+
+def test_public_overlay_retains_only_nonconflicting_complete_own_lk_observations():
+    from studgroup.ranepa_personal import overlay_verified_public
+
+    base = {
+        "day": "2026-12-01",
+        "starts": "10:40:00",
+        "ends": "12:00:00",
+        "subject": "История",
+        "teacher": "Иванов",
+        "room": "305",
+    }
+    own = {
+        **base,
+        "starts": "14:00:00",
+        "ends": "15:20:00",
+        "subject": "Дополнительная дисциплина",
+        "personal_verified": True,
+        "personal_complete": True,
+    }
+    personal = {
+        "start": date(2026, 12, 1),
+        "end": date(2026, 12, 1),
+        "lessons": [
+            own,
+            {**own, "subject": "История"},
+            {**own, "subject": "Чужая", "source_scope": "common"},
+            {**own, "subject": "Неполная", "personal_complete": False},
+            {**own, "subject": "Отмена", "cancelled": True},
+            {
+                **own,
+                "subject": "Конфликт",
+                "starts": "11:00:00",
+                "ends": "13:00:00",
+            },
+        ],
+    }
+    result = overlay_verified_public(personal, [base], [base["day"]])
+    rows = {row["subject"]: row for row in result["lessons"]}
+    assert set(rows) == {"История", "Дополнительная дисциплина"}
+    assert rows["Дополнительная дисциплина"]["schedule_source"] == "lk_preliminary"
+    assert not rows["Дополнительная дисциплина"].get("personal_only")
+    assert rows["История"]["schedule_source"] == "public"
+    assert not own.get("schedule_source")

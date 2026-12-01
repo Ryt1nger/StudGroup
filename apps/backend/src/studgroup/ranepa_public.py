@@ -210,7 +210,14 @@ def verified_public_dom_weeks(days: list[dict], code: str, today: date) -> tuple
                         teacher=teacher,
                         room=room,
                         subgroup_hint=stream,
-                        cancelled=bool(card.get("cancelled")),
+                        cancelled=bool(card.get("cancelled"))
+                        or bool(
+                            re.search(
+                                r"\bотмен(?:ено|ена|ены|ен|ён)\b",
+                                str(card.get("status_text") or ""),
+                                re.IGNORECASE,
+                            )
+                        ),
                         has_alternatives=bool(card.get("has_alternatives")),
                     )
                 )
@@ -428,7 +435,7 @@ async def read_public_browser(page, code: str, group_uuid: UUID, today: date):
                 date: text(day, '.schedule_day_date'),
                 weekday: text(day, '.schedule_day_day'),
                 cards: [...day.querySelectorAll('.pair')].map((pair) => {
-                    const body = pair.textContent || '';
+                    const body = pair.innerText || '';
                     return {
                         time: text(pair, '.time'),
                         room: text(pair, '.room'),
@@ -436,7 +443,7 @@ async def read_public_browser(page, code: str, group_uuid: UUID, today: date):
                         teacher: text(pair, '.lect'),
                         groups: [...pair.querySelectorAll('.groups')]
                             .map((node) => node.textContent.trim()).filter(Boolean),
-                        cancelled: /\bотмен(?:ено|ена|ены)\b/i.test(body),
+                        status_text: body,
                         has_alternatives: /(?:^|\s)др\.?\s*занятия(?:\s|$)/i.test(body),
                     };
                 }),

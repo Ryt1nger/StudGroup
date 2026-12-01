@@ -411,3 +411,19 @@ def test_public_discovery_uses_plain_list_item_and_types_the_code():
     page = Page()
     assert asyncio.run(discover_public_group(page, CODE)) == found
     assert page.filled == "" and page.typed == CODE
+
+
+@pytest.mark.parametrize("status", ["Отменено", "(отменена)", "Занятия отменены", "ОТМЕНЁН"])
+def test_public_dom_cancelled_cyrillic_status(status):
+    weeks = verified_public_dom_weeks(
+        dom_days(
+            {
+                "time": "09 : 00 - 10 : 20",
+                "subject": "История",
+                "status_text": status,
+            }
+        ),
+        CODE,
+        date(2026, 12, 1),
+    )
+    assert weeks[0].lessons[0].cancelled

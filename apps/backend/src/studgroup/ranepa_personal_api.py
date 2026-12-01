@@ -36,7 +36,14 @@ async def my_ranepa_schedule(
         {
             key: value
             for key, value in row.items()
-            if key not in {"personal_verified", "choice_generic", "choice_slot", "personal_only"}
+            if key
+            not in {
+                "personal_verified",
+                "personal_complete",
+                "choice_generic",
+                "choice_slot",
+                "personal_only",
+            }
         }
         for row in personal_student_rows(response)
     ]
