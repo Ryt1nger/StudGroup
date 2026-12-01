@@ -1157,6 +1157,7 @@ def overlay_verified_public(personal, public_rows, covered_dates):
         for row in own_rows
         if row["day"] not in dates or (row.get("personal_verified") and row.get("personal_only"))
     ]
+
     def time_slot(row):
         return (row["day"], row["starts"], row["ends"])
 
@@ -1176,9 +1177,7 @@ def overlay_verified_public(personal, public_rows, covered_dates):
         # actual discipline. Do not expand the public variants; an exact,
         # unique verified LK occurrence can resolve this slot instead.
         if row.get("has_alternatives") and not row.get("cancelled"):
-            same_time_public = [
-                item for item in public_rows if time_slot(item) == time_slot(row)
-            ]
+            same_time_public = [item for item in public_rows if time_slot(item) == time_slot(row)]
             same_time_own = [
                 item
                 for item in own_rows
@@ -1193,7 +1192,13 @@ def overlay_verified_public(personal, public_rows, covered_dates):
                     base.update(
                         {
                             field: own.get(field)
-                            for field in ("subject", "teacher", "room", "stream_label", "lesson_type")
+                            for field in (
+                                "subject",
+                                "teacher",
+                                "room",
+                                "stream_label",
+                                "lesson_type",
+                            )
                         }
                     )
                     base["personal_verified"] = True

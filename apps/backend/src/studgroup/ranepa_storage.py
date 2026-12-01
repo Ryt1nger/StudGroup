@@ -277,6 +277,7 @@ async def claim_public_group(db, now=None):
             select(Group, GroupScheduleSource)
             .outerjoin(GroupScheduleSource, GroupScheduleSource.group_id == Group.id)
             .where(
+                Group.status == "active",
                 Group.academic_group_code.is_not(None),
                 select(Membership.id)
                 .where(Membership.group_id == Group.id, Membership.status == "active")

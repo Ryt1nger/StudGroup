@@ -38,7 +38,6 @@ jobs:
       - name: Inspect public timetable without writing StudGroup data
         working-directory: apps/backend
         env:
-          RANEPA_PROXY_URL: ${{ secrets.RANEPA_PROXY_URL }}
           GROUP_CODE: ${{ inputs.group_code || 'Э-ОБ-385-04-26-02' }}
           GROUP_UUID: ${{ inputs.group_uuid || 'f3b592a3-4473-11f1-9fab-00620bc81861' }}
         run: |

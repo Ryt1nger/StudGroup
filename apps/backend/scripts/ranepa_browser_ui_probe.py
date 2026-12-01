@@ -22,6 +22,7 @@ from studgroup.ranepa_public import (
     extract_public_schedule,
     observed_public_days,
     public_group_slots,
+    read_public_browser,
     scroll_public_page,
 )
 from studgroup.ranepa_schedule import group_code, normalized
@@ -80,6 +81,35 @@ async def inspect(
         browser = await playwright.chromium.launch(headless=True, **options)
         try:
             page = await browser.new_page(locale="ru-RU", timezone_id="Europe/Moscow")
+            if mode == "public" and group_uuid is not None:
+                # The canary must exercise the same reader as the actual worker.
+                # A successful legacy preview is not a successful cutover check.
+                try:
+                    weeks = await read_public_browser(
+                        page, code, group_uuid, datetime.now(ZoneInfo("Europe/Moscow")).date()
+                    )
+                except (SourceAccessError, PlaywrightError) as error:
+                    return {
+                        "mode": mode,
+                        "status": "blocked",
+                        "diagnostic": str(error)
+                        if isinstance(error, SourceAccessError)
+                        else "browser_unavailable",
+                    }
+                return {
+                    "mode": mode,
+                    "status": "verified_public",
+                    "complete": True,
+                    "group_code": code,
+                    "weeks": [
+                        {
+                            "start": week.week_start.isoformat(),
+                            "end": week.week_end.isoformat(),
+                            "lesson_count": len(week.lessons),
+                        }
+                        for week in weeks
+                    ],
+                }
             try:
                 await page.goto(url, wait_until="domcontentloaded", timeout=25000)
                 await page.wait_for_timeout(1300)
@@ -175,6 +205,8 @@ def main() -> None:
         parser.error("--group-uuid requires --mode public")
     result = asyncio.run(inspect(args.mode, code, week_start, group_uuid=args.group_uuid))
     print(json.dumps(result, ensure_ascii=False))
+    if args.mode == "public" and args.group_uuid and result["status"] != "verified_public":
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
