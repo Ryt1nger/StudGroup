@@ -490,7 +490,8 @@ async function start(){
   catch(error){$("status").classList.add("error");$("status").textContent="Ошибка входа: "+error.message;}
 }
 
-const processNames={ai:"AI / DeepSeek",sdo:"SDO / RANEPA",telegram_outbox:"Telegram outbox",scheduler:"Scheduler"};
+const processNames={ai:"AI / DeepSeek",sdo:"SDO / RANEPA",telegram_outbox:"Telegram outbox",scheduler:"Scheduler",ranepa_public:"Общее расписание РАНХиГС",ranepa_lms:"LMS / поиск ссылок"};
+const ranepaModes=new Set(["ranepa_public","ranepa_lms"]);
 const processStates={starting:"Инициализация / проверка готовности",running:"Запущен",stopped:"Остановлен",error:"Ошибка / заблокирован",unknown:"Не подтверждён"};
 const queueNames={ai_messages:"AI / сообщения",ai_jobs:"AI / архивная очередь (legacy)",ai_images:"AI / фото",sdo:"SDO",telegram_outbox:"Telegram"};
 let processLoading=false,processChanging=false,processSignature="",lastUrgent=null;
@@ -528,7 +529,8 @@ function renderProcessControls(data,urgent,current){
     const labelEl=dom("label","process-switch"),toggle=dom("input");toggle.type="checkbox";toggle.checked=Boolean(item.effective_enabled);toggle.setAttribute("role","switch");toggle.setAttribute("aria-label",processNames[item.name]);toggle.disabled=processChanging;
     const track=dom("span","process-track");labelEl.append(toggle,track);header.append(labelEl);card.append(header);
     const pending=item.pending&&item.status!=="error";
-    const runtimeLabel=pending?(item.effective_enabled?(item.status==="starting"?processStates.starting:"Ожидает запуска"):"Останавливается"):processStates[item.status]||"Не подтверждён";
+    const isMode=ranepaModes.has(item.name);
+    const runtimeLabel=pending?(item.effective_enabled?(item.status==="starting"?processStates.starting:"Ожидает запуска"):"Останавливается"):isMode&&item.status==="running"?"Режим разрешён":isMode&&item.effective_enabled&&item.status==="stopped"?"Ожидает готовности SDO":processStates[item.status]||"Не подтверждён";
     text(card,"strong","process-runtime "+(item.status==="error"?"process-error":pending||item.status==="starting"?"process-pending":item.status==="running"?"process-success":""),runtimeLabel);
     text(card,"small","",item.pending?"Команда ожидает подтверждения":item.enabled==null?"Состояние наследуется из конфигурации":item.enabled?"Включён владельцем":"Выключен владельцем");
     const details=dom("div","process-details");
@@ -539,7 +541,8 @@ function renderProcessControls(data,urgent,current){
     const restart=dom("button","link-button","Перезапустить");restart.type="button";restart.disabled=processChanging;
     restart.addEventListener("click",()=>changeProcess(item.name,"restart"));
     toggle.addEventListener("change",()=>changeProcess(item.name,toggle.checked?"enable":"disable"));
-    card.append(restart);host.append(card);
+    if(isMode)text(card,"small","","Режим существующего SDO-worker, применяется между операциями.");
+    else card.append(restart);host.append(card);
   }
   if(!host.children.length)text(host,"p","chart-empty","Нет данных о фоновых процессах. Проверьте подключение и обновите страницу.");
   const progress=$("urgent-progress");progress.replaceChildren();

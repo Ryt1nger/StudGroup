@@ -38,6 +38,7 @@ from studgroup.models import (
     WebSession,
 )
 from studgroup.pagination import decode_cursor, encode_cursor
+from studgroup.process_control import schedule_view_enabled
 from studgroup.schedule import next_lesson
 from studgroup.security import token_hash
 from studgroup.student_cards import enrich_homework, enrich_homework_batch
@@ -543,7 +544,10 @@ async def lesson_subject(
     request: Request,
     authorization: str = Header(),
 ):
-    if lesson_id.startswith("ranepa:") and request.app.state.settings.ranepa_schedule_view_enabled:
+    view_enabled = bool(
+        group.academic_group_code and await schedule_view_enabled(db, request.app.state.settings)
+    )
+    if lesson_id.startswith("ranepa:") and view_enabled:
         from studgroup.ranepa_personal import (
             personal_with_group_fallback,
             schedule_with_group_fallback,
@@ -583,7 +587,7 @@ async def lesson_subject(
         if exception:
             lesson_day = utc(exception.starts_at).astimezone(ZoneInfo(group.timezone)).date()
         calendar = await schedule_data(lesson_day, lesson_day, group, db)
-        if request.app.state.settings.ranepa_schedule_view_enabled and group.academic_group_code:
+        if view_enabled:
             from studgroup.ranepa_personal import (
                 personal_with_group_fallback,
                 schedule_with_group_fallback,
@@ -747,7 +751,7 @@ async def today(
         .limit(1)
     )
     personal_enabled = bool(
-        request.app.state.settings.ranepa_schedule_view_enabled and group.academic_group_code
+        group.academic_group_code and await schedule_view_enabled(db, request.app.state.settings)
     )
     end_date = selected_date if day == "tomorrow" else current_date + timedelta(days=31)
     published = await schedule_data(selected_date, end_date, group, db)

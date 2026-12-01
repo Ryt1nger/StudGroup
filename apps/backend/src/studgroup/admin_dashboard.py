@@ -977,6 +977,8 @@ async def background_processes(
         "sdo": settings.ranepa_crawl_enabled,
         "telegram_outbox": delivery_configured,
         "scheduler": delivery_configured or settings.billing_enabled,
+        "ranepa_public": settings.ranepa_public_scan_enabled,
+        "ranepa_lms": settings.ranepa_lms_enrichment_enabled,
     }
     processes = await process_snapshot(db)
     for row in processes:
@@ -1001,8 +1003,10 @@ async def change_background_process(
     db: Annotated[AsyncSession, Depends(database)],
     owner: Annotated[User, Depends(admin_session)],
 ):
-    from studgroup.process_control import process_json, request_process
+    from studgroup.process_control import RANEPA_MODES, process_json, request_process
 
+    if name in RANEPA_MODES and action == "restart":
+        raise ApiError("invalid_request", "Для режима доступны включение и отключение", 422)
     row = await request_process(db, name, action)
     result = process_json(row)
     result["effective_enabled"] = row.enabled

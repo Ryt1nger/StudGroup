@@ -1552,7 +1552,7 @@ class BackgroundProcess(Base):
     __tablename__ = "background_processes"
     __table_args__ = (
         CheckConstraint(
-            "name IN ('ai', 'sdo', 'telegram_outbox', 'scheduler')",
+            "name IN ('ai', 'sdo', 'telegram_outbox', 'scheduler', 'ranepa_public', 'ranepa_lms')",
             name="background_process_name",
         ),
     )

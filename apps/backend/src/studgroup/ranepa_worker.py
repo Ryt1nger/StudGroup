@@ -28,7 +28,8 @@ from studgroup.models import (
     User,
     UserProfile,
 )
-from studgroup.process_runtime import ProcessGate, read_intent
+from studgroup.process_control import process_override
+from studgroup.process_runtime import ProcessGate, acknowledge_ranepa_modes, read_intent
 from studgroup.ranepa_browser import (
     BrowserResult,
     browser_trace,
@@ -450,6 +451,10 @@ async def _process_one(
         code = group.academic_group_code
         credential_id = profile.sdu_credential_id
         account_identity = (credential_id, profile.sdu_account_epoch)
+        lms_override = await process_override(db, "ranepa_lms")
+        lms_enrichment_enabled = (
+            settings.ranepa_lms_enrichment_enabled if lms_override is None else lms_override
+        )
         await db.commit()
     async with live_progress(
         engine,
@@ -573,7 +578,7 @@ async def _process_one(
                     stats=account_stats,
                     series_id=series_id,
                     first_week_anchor=group.first_week_anchor,
-                    lms_enrichment_enabled=settings.ranepa_lms_enrichment_enabled,
+                    lms_enrichment_enabled=lms_enrichment_enabled,
                     account_identity=account_identity,
                     on_captcha=on_captcha
                     if pilot_group_id is not None
@@ -1388,8 +1393,23 @@ async def run_forever(settings: Settings):
             wake = None
             try:
                 generation = await gate.begin()
-                if generation is None and gate.reported_status == "stopped":
+                # Public timetable does not need student credentials. Keep the
+                # same master switch, approval and durable browser lease.
+                public_ready = bool(
+                    gate.intent
+                    and gate.intent.enabled
+                    and legal_ready(settings)
+                    and settings.ranepa_access_approved
+                )
+                modes = await acknowledge_ranepa_modes(
+                    engine, settings, public_ready=public_ready, lk_ready=generation is not None
+                )
+                if generation is None:
                     heartbeat()
+                    if public_ready and modes["ranepa_public"].enabled:
+                        await scan_public_once(engine, datetime.now(ZoneInfo("Europe/Moscow")).date())
+                        heartbeat()
+                        delay = 15
                 if generation is not None:
                     heartbeat()
                     today = datetime.now(ZoneInfo("Europe/Moscow")).date()
@@ -1427,14 +1447,16 @@ async def run_forever(settings: Settings):
                     # work happens only at an idle safe point of the same worker.
                     if (
                         status in {"idle", "paused"}
-                        and settings.ranepa_public_scan_enabled
+                        and (await read_intent(
+                            engine, "ranepa_public", settings.ranepa_public_scan_enabled
+                        )).enabled
                         and not await active_run(engine)
                         and (
                             await read_intent(engine, "sdo", settings.ranepa_crawl_enabled)
                         ).enabled
                     ):
                         public_status = await scan_public_once(engine, today)
-                        if public_status != "idle":
+                        if public_status != "idle" and status != "paused":
                             status = public_status
                     heartbeat()
                     if status == "paused":

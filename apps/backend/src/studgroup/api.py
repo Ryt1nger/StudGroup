@@ -12,6 +12,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from studgroup.models import Group, Membership, ScheduleException, SchedulePattern, User, WebSession
+from studgroup.process_control import schedule_view_enabled
 from studgroup.schedule import LessonPattern, expand, week_kind
 from studgroup.security import InvalidInitData, issue_token, token_hash, verify_init_data
 
@@ -246,7 +247,7 @@ async def schedule(
     # Legacy editor-authored patterns keep their existing membership visibility.
     # The future public snapshot is a separate group-wide input, not an editor pattern.
     published["lessons"] = subgroups.visible_lessons(published["lessons"], hidden)
-    if request.app.state.settings.ranepa_schedule_view_enabled and group.academic_group_code:
+    if group.academic_group_code and await schedule_view_enabled(db, request.app.state.settings):
         from studgroup.profile import current
         from studgroup.ranepa_personal import (
             personal_with_group_fallback,

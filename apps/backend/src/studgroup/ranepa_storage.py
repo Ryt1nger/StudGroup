@@ -16,6 +16,7 @@ from studgroup.models import (
     RanepaPersonalSnapshot,
     UrgentSDORun,
 )
+from studgroup.process_control import process_override
 from studgroup.ranepa_schedule import WeekSnapshot, group_code, normalized
 from studgroup.subject_identity import subject_uuid
 
@@ -225,6 +226,8 @@ async def verified_public_period(db, group_id, start, end):
 
 async def verified_public_period_state(db, group_id, start, end):
     """Read the public rows, dates and successful check time from one query."""
+    if await process_override(db, "ranepa_public") is False:
+        return [], [], None
     source = await db.get(GroupScheduleSource, group_id)
     if source is None or not source.sync_enabled or not source.upstream_group_uuid:
         return [], [], None
