@@ -2,14 +2,17 @@
 
 import asyncio
 from datetime import date, timedelta
+from types import SimpleNamespace
+from uuid import UUID
 
 import pytest
 
-from studgroup.ranepa_probe import SourceAccessError
+from studgroup.ranepa_probe import SourceAccessError, public_group_url
 from studgroup.ranepa_public import (
     extract_public_schedule,
     observed_public_days,
     public_group_slots,
+    read_public_browser,
     scroll_public_page,
     verified_public_weeks,
     visible_group_identity,
@@ -239,3 +242,22 @@ def test_public_identity_must_be_in_exact_rendered_title():
     assert visible_group_identity(f"Расписание:\n{CODE.replace('-', '‑')} / ФИТАД", CODE)
     assert not visible_group_identity(f"Академ. группы {CODE}", CODE)
     assert not visible_group_identity(f"Расписание: {CODE}0 / ФИТАД", CODE)
+
+
+def test_public_browser_stops_on_challenge_page_title():
+    class Page:
+        async def goto(self, url, **kwargs):
+            self.url = url
+            return SimpleNamespace(status=200)
+
+        async def title(self):
+            return "Captcha"
+
+        def locator(self, selector):
+            raise AssertionError("challenge page must not be scanned")
+
+    group_uuid = UUID("f3b592a3-4473-11f1-9fab-00620bc81861")
+    page = Page()
+    with pytest.raises(SourceAccessError, match="captcha_required"):
+        asyncio.run(read_public_browser(page, CODE, group_uuid, MON))
+    assert page.url == public_group_url(group_uuid)

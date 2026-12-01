@@ -289,6 +289,8 @@ async def read_public_browser(page, code: str, group_uuid: UUID, today: date):
     ):
         raise SourceAccessError("group_identity_not_confirmed")
     for _ in range(12):
+        if "captcha" in normalized(await page.title()):
+            raise SourceAccessError("captcha_required")
         text = await page.locator("body").inner_text(timeout=5000)
         body = normalized(text)
         if any(marker in body for marker in ("captcha", "капча", "проверка, что вы не робот")):
@@ -327,6 +329,8 @@ async def discover_public_group(page, code: str) -> UUID:
     """Select an exact visible academic group, not a guessed UUID."""
     await page.goto(SCHEDULE_URL, wait_until="domcontentloaded", timeout=25000)
     await page.wait_for_timeout(1500)
+    if "captcha" in normalized(await page.title()):
+        raise SourceAccessError("captcha_required")
     body = normalized(await page.locator("body").inner_text())
     if any(marker in body for marker in ("captcha", "капча", "проверка, что вы не робот")):
         raise SourceAccessError("captcha_required")

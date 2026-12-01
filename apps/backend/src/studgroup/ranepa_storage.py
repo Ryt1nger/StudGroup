@@ -22,6 +22,7 @@ from studgroup.subject_identity import subject_uuid
 PUBLIC_SCAN_LEASE = timedelta(minutes=3)
 PUBLIC_MIN_INTERVAL = timedelta(minutes=2)
 PUBLIC_ERROR_INTERVAL = timedelta(minutes=5)
+PUBLIC_CHALLENGE_INTERVAL = timedelta(hours=1)
 
 
 async def configure_source(db, group_id, code: str, upstream_uuid: UUID | None = None):
@@ -249,6 +250,17 @@ async def claim_public_group(db, now=None):
     now = now or datetime.now(UTC)
     if db.get_bind().dialect.name == "postgresql" and not await db.scalar(
         text("SELECT pg_try_advisory_xact_lock(832610069)")
+    ):
+        return None
+    # The public endpoint's access challenge is a source-wide signal.
+    # Do not keep trying it for each group or interfere with the LK queue.
+    if await db.scalar(
+        select(GroupScheduleSource.group_id)
+        .where(
+            GroupScheduleSource.last_error == "captcha_required",
+            GroupScheduleSource.last_checked_at > now - PUBLIC_CHALLENGE_INTERVAL,
+        )
+        .limit(1)
     ):
         return None
     if await db.scalar(

@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from datetime import date, time
+from datetime import UTC, date, datetime, time, timedelta
 from uuid import UUID, uuid4
 
 from sqlalchemy import select
@@ -274,6 +274,13 @@ def test_public_queue_claim_is_exclusive_and_failure_keeps_snapshot(tmp_path):
                 )
                 assert len(rows) == 1 and len(covered) == 7
                 assert await claim_public_group(db) is None
+                # A source challenge pauses the whole public queue, not LK.
+                now = datetime.now(UTC)
+                source.last_error = "captcha_required"
+                source.last_checked_at = now
+                await db.flush()
+                assert await claim_public_group(db, now=now + timedelta(minutes=30)) is None
+                assert await claim_public_group(db, now=now + timedelta(hours=1, seconds=1))
         finally:
             await engine.dispose()
 
