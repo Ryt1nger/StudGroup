@@ -882,7 +882,11 @@ def test_explicit_personal_only_provenance_never_materializes_to_peers(tmp_path)
             private = ExternalLesson(WEEK, time(13), time(14), "Личный предмет", personal_only=True)
             snapshot = WeekSnapshot(CODE, WEEK, WEEK + timedelta(days=6), (private,))
             async with AsyncSession(engine) as db:
-                db.add(UserProfile(user_id=users[0], sdu_credential_id=UUID(int=1234)))
+                db.add(
+                    UserProfile(
+                        user_id=users[0], sdu_credential_id=UUID(int=1234), updated_at=CHECKED
+                    )
+                )
                 await db.flush()
                 await remember_personal(
                     db,
