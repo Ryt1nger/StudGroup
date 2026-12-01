@@ -215,7 +215,9 @@ def personal_student_rows(personal, additional=()):
             if representative.get("schedule_source"):
                 selected["schedule_source"] = representative["schedule_source"]
             # Ambiguous or cancelled data is not a reason to guess from memory.
-            remembered = _remembered_choice(personal, representative) if active and not own else None
+            remembered = (
+                _remembered_choice(personal, representative) if active and not own else None
+            )
             if remembered:
                 selected.update(remembered)
             selected["choice_slot"] = True

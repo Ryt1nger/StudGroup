@@ -879,9 +879,7 @@ def test_explicit_personal_only_provenance_never_materializes_to_peers(tmp_path)
         engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/private.db")
         try:
             group_id, users, _, _ = await fixture(engine)
-            private = ExternalLesson(
-                WEEK, time(13), time(14), "Личный предмет", personal_only=True
-            )
+            private = ExternalLesson(WEEK, time(13), time(14), "Личный предмет", personal_only=True)
             snapshot = WeekSnapshot(CODE, WEEK, WEEK + timedelta(days=6), (private,))
             async with AsyncSession(engine) as db:
                 db.add(UserProfile(user_id=users[0], sdu_credential_id=UUID(int=1234)))
