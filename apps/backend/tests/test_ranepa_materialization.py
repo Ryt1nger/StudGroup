@@ -505,20 +505,23 @@ def test_complete_empty_week_clears_peer_rows_but_partial_does_not(tmp_path):
                 (ExternalLesson(WEEK, time(9), time(10, 20), "Общий предмет"),),
             )
             async with AsyncSession(engine) as db:
-                await remember_personal(
-                    db,
-                    group_id,
-                    users[0],
-                    partial,
-                    group_identity_verified=False,
-                    source_complete=False,
-                    checked_at=CHECKED + timedelta(minutes=1),
+                assert (
+                    await remember_personal(
+                        db,
+                        group_id,
+                        users[0],
+                        partial,
+                        group_identity_verified=False,
+                        source_complete=False,
+                        checked_at=CHECKED + timedelta(minutes=1),
+                    )
+                    == "ignored"
                 )
                 await db.commit()
             async with AsyncSession(engine) as db:
-                with pytest.raises(ValueError, match="source_identity_unverified"):
-                    await materialize_verified_facts(db, group_id, users[0], WEEK)
-                await db.rollback()
+                preserved = await db.get(RanepaPersonalSnapshot, (group_id, users[0], WEEK))
+                assert preserved.identity_verified and preserved.source_complete
+                assert len(json.loads(preserved.rows_json)) == 2
                 peer = await personal_period(db, group_id, users[1], WEEK, WEEK + timedelta(days=6))
                 assert len(peer["lessons"]) == 2
             async with AsyncSession(engine) as db:
@@ -868,6 +871,45 @@ def test_connected_account_cannot_be_covered_before_own_lk_read(tmp_path):
                 await db.commit()
             async with AsyncSession(engine) as db:
                 assert not await _coverage_satisfied(db, job, CHECKED + timedelta(minutes=2))
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_explicit_personal_only_provenance_never_materializes_to_peers(tmp_path):
+    async def scenario():
+        engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/private.db")
+        try:
+            group_id, users, _, _ = await fixture(engine)
+            private = ExternalLesson(WEEK, time(13), time(14), "Личный предмет", personal_only=True)
+            snapshot = WeekSnapshot(CODE, WEEK, WEEK + timedelta(days=6), (private,))
+            async with AsyncSession(engine) as db:
+                db.add(
+                    UserProfile(
+                        user_id=users[0], sdu_credential_id=UUID(int=1234), updated_at=CHECKED
+                    )
+                )
+                await db.flush()
+                await remember_personal(
+                    db,
+                    group_id,
+                    users[0],
+                    snapshot,
+                    group_identity_verified=True,
+                    source_complete=True,
+                    checked_at=CHECKED + timedelta(minutes=1),
+                )
+                await materialize_verified_facts(db, group_id, users[0], WEEK)
+                own = await personal_period(db, group_id, users[0], WEEK, WEEK)
+                assert any(row.get("personal_only") for row in own["lessons"])
+                peer = await personal_with_group_fallback(db, group_id, users[1], WEEK, WEEK)
+                assert all(row["subject"] != private.subject for row in peer["lessons"])
+                profile = await db.get(UserProfile, users[0])
+                profile.sdu_credential_id = None
+                await db.flush()
+                disconnected = await personal_period(db, group_id, users[0], WEEK, WEEK)
+                assert all(row["subject"] != private.subject for row in disconnected["lessons"])
         finally:
             await engine.dispose()
 

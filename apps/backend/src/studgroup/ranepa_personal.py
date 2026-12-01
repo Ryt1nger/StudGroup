@@ -6,15 +6,17 @@ import re
 from datetime import UTC, date, datetime, time, timedelta
 from hashlib import sha256
 from urllib.parse import parse_qsl, urlsplit
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import delete, or_, select, update
 
 from studgroup.models import (
     Group,
     GroupOfficialSubject,
     Membership,
     MemberSubgroup,
+    RanepaMaterializationReceipt,
     RanepaPersonalSnapshot,
     SubjectSplit,
     UserProfile,
@@ -34,7 +36,7 @@ from studgroup.ranepa_schedule import (
     is_choice_subject,
     normalized,
 )
-from studgroup.ranepa_storage import encode_rows, verified_public_period
+from studgroup.ranepa_storage import encode_rows, verified_public_period_state
 from studgroup.subject_identity import match_key, subject_uuid
 
 # RANEPA uses broader official labels than the subgroup setup shown to students. Keep these
@@ -209,13 +211,15 @@ def personal_student_rows(personal, additional=()):
             selected["choice_slot"] = True
         else:
             active = [row for row in variants if not row.get("cancelled")]
-            if not active:
-                continue
-            selected = _generic_choice(active[0])
-            if active[0].get("schedule_source"):
-                selected["schedule_source"] = active[0]["schedule_source"]
-            # Ambiguous verified own data is not a reason to guess from memory.
-            remembered = _remembered_choice(personal, active[0]) if not own else None
+            representative = active[0] if active else variants[0]
+            selected = _generic_choice(representative)
+            selected["cancelled"] = not active
+            if representative.get("schedule_source"):
+                selected["schedule_source"] = representative["schedule_source"]
+            # Ambiguous or cancelled data is not a reason to guess from memory.
+            remembered = (
+                _remembered_choice(personal, representative) if active and not own else None
+            )
             if remembered:
                 selected.update(remembered)
             selected["choice_slot"] = True
@@ -480,6 +484,44 @@ def _display_link_from_candidates(row, historical_by_course=None, confirmed_by_i
         return None
 
 
+async def reset_account_schedule(db, user_id, profile):
+    """Retire only this account's private cache on identity change/revocation.
+
+    Public schedules and other students' own snapshots remain untouched.
+    A new account must establish its own verification from scratch.
+    Caller holds the profile row lock and owns the transaction.
+    """
+    if profile is not None:
+        profile.sdu_account_epoch = uuid4()
+    await db.execute(
+        update(Membership).where(Membership.user_id == user_id).values(ranepa_choice_memory=None)
+    )
+    await db.execute(
+        delete(RanepaMaterializationReceipt).where(
+            or_(
+                RanepaMaterializationReceipt.source_user_id == user_id,
+                RanepaMaterializationReceipt.recipient_user_id == user_id,
+            )
+        )
+    )
+    await db.execute(
+        delete(RanepaPersonalSnapshot).where(RanepaPersonalSnapshot.user_id == user_id)
+    )
+
+
+async def assert_account_epoch(db, user_id, account_identity):
+    """Lock the profile before all production crawl writes; no secrets are passed."""
+    if account_identity is None:
+        return  # Isolated fixtures and offline imports.
+    profile = await db.get(UserProfile, user_id, with_for_update=True, populate_existing=True)
+    if (
+        profile is None
+        or not profile.sdu_credential_id
+        or (profile.sdu_credential_id, profile.sdu_account_epoch) != account_identity
+    ):
+        raise ValueError("account_identity_changed")
+
+
 async def remember_personal(
     db,
     group_id,
@@ -521,6 +563,13 @@ async def remember_personal(
         current_check = checked_at if checked_at.tzinfo else checked_at.replace(tzinfo=UTC)
         if previous_check > current_check:
             return "ignored"
+    if (
+        existing is not None
+        and existing.source_complete
+        and not (group_identity_verified and source_complete)
+    ):
+        # Incomplete refresh cannot replace a last complete source version.
+        return "ignored"
     cached_links, course_candidates, subject_courses = await _verified_sdo_link_cache(
         db, group_id, user_id
     )
@@ -842,7 +891,7 @@ async def personal_period(db, group_id, user_id, start: date, end: date):
         cursor = max(start, row.week_start)
         while cursor <= min(end, row.week_end):
             covered.add(cursor)
-            if row.identity_verified:
+            if row.identity_verified and row.source_complete:
                 verified_covered.add(cursor)
             cursor += timedelta(days=1)
         source_rows = json.loads(row.rows_json)
@@ -895,7 +944,9 @@ async def personal_period(db, group_id, user_id, start: date, end: date):
             {
                 "week_start": row.week_start,
                 "week_end": row.week_end,
-                "source_checked_at": row.checked_at if row.identity_verified else None,
+                "source_checked_at": (
+                    row.checked_at if row.identity_verified and row.source_complete else None
+                ),
                 "materialized_at": max(
                     (
                         datetime.fromisoformat(lesson["materialized_at"])
@@ -914,6 +965,13 @@ async def personal_period(db, group_id, user_id, start: date, end: date):
             }
         )
         for lesson in source_rows:
+            if lesson.get("personal_only") and (
+                not connected
+                or not row.identity_verified
+                or not row.source_complete
+                or lesson.get("source_scope") in {"common", "subgroup"}
+            ):
+                continue
             if start <= date.fromisoformat(lesson["day"]) <= end:
                 lessons.append(
                     {
@@ -933,6 +991,7 @@ async def personal_period(db, group_id, user_id, start: date, end: date):
                             and lesson.get("source_scope") not in {"common", "subgroup"}
                         ),
                         "choice_generic": bool(lesson.get("choice_generic")),
+                        **({"personal_only": True} if lesson.get("personal_only") else {}),
                         "source_split_id": lesson.get("source_split_id"),
                         "source_subgroup_id": lesson.get("source_subgroup_id"),
                         "online_url": lesson.get("online_url"),
@@ -979,7 +1038,9 @@ async def personal_period(db, group_id, user_id, start: date, end: date):
         # oldest_required_checked_at.
         "last_success_at": max((row.checked_at for row in snapshots), default=None),
         "oldest_required_checked_at": (
-            min(row.checked_at for row in snapshots if row.identity_verified)
+            min(
+                row.checked_at for row in snapshots if row.identity_verified and row.source_complete
+            )
             if len(verified_covered) == dates
             else None
         ),
@@ -1003,8 +1064,16 @@ async def personal_period(db, group_id, user_id, start: date, end: date):
 async def personal_with_group_fallback(db, group_id, user_id, start: date, end: date):
     """One read projection: authoritative public coverage, then LK for the rest."""
     personal = await _personal_with_group_fallback(db, group_id, user_id, start, end)
-    rows, covered = await verified_public_period(db, group_id, start, end)
-    return overlay_verified_public(personal, rows, covered)
+    rows, covered, checked_at = await verified_public_period_state(db, group_id, start, end)
+    result = overlay_verified_public(personal, rows, covered)
+    if checked_at is not None:
+        checks = [checked_at, personal.get("last_success_at")]
+        result["last_success_at"] = max(
+            value if value.tzinfo else value.replace(tzinfo=UTC)
+            for value in checks
+            if value is not None
+        )
+    return result
 
 
 async def _personal_with_group_fallback(db, group_id, user_id, start: date, end: date):
@@ -1067,7 +1136,7 @@ async def _personal_with_group_fallback(db, group_id, user_id, start: date, end:
         for lesson in json.loads(source.rows_json):
             # Re-shared rows are not independently verified by this account.
             # A subgroup change must not relabel another peer's lesson.
-            if lesson.get("source_scope") in {"common", "subgroup"}:
+            if lesson.get("source_scope") in {"common", "subgroup"} or lesson.get("personal_only"):
                 continue
             if not start <= date.fromisoformat(lesson["day"]) <= end:
                 continue
@@ -1149,13 +1218,24 @@ def overlay_verified_public(personal, public_rows, covered_dates):
     """
     dates = set(covered_dates)
     if not dates:
-        return personal
+        return {
+            **personal,
+            "lessons": [
+                {**row, "schedule_source": "lk_preliminary"} for row in personal["lessons"]
+            ],
+        }
     configured = personal.get("choice_subjects", ())
     own_rows = personal["lessons"]
+    public_keys = {_choice_slot(row, configured) for row in public_rows}
     result = [
         {**row, "schedule_source": "lk_preliminary"}
         for row in own_rows
-        if row["day"] not in dates or (row.get("personal_verified") and row.get("personal_only"))
+        if row["day"] not in dates
+        or (
+            row.get("personal_verified")
+            and row.get("personal_only")
+            and _choice_slot(row, configured) not in public_keys
+        )
     ]
 
     def time_slot(row):
@@ -1183,6 +1263,7 @@ def overlay_verified_public(personal, public_rows, covered_dates):
                 for item in own_rows
                 if item.get("personal_verified")
                 and not item.get("choice_generic")
+                and not item.get("personal_only")
                 and not item.get("cancelled")
                 and time_slot(item) == time_slot(row)
             ]
@@ -1264,6 +1345,7 @@ def overlay_verified_public(personal, public_rows, covered_dates):
         "covered_dates": sorted(covered),
         "public_covered_dates": sorted(dates),
         "complete": len(covered) == (personal["end"] - personal["start"]).days + 1,
+        "schedule_complete": len(covered) == (personal["end"] - personal["start"]).days + 1,
     }
 
 

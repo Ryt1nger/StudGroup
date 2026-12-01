@@ -318,6 +318,16 @@ async def prepare_urgent(engine, settings, today):
         if db.get_bind().dialect.name == "postgresql":
             await db.execute(text("SELECT pg_advisory_xact_lock(832610069)"))
         now = datetime.now(UTC)
+        live_job = await db.scalar(
+            select(RanepaCrawlJob.id)
+            .where(
+                RanepaCrawlJob.state == "running",
+                RanepaCrawlJob.claimed_at >= now - LEASE,
+            )
+            .limit(1)
+        )
+        if live_job is not None:
+            return
         blocked_users = {}
         for candidate in candidates:
             await release_legacy_login_blocks(db, candidate.user_id)

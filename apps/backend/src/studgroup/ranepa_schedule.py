@@ -68,6 +68,7 @@ class ExternalLesson:
     cancelled: bool = False
     choice_generic: bool = False
     has_alternatives: bool = False
+    personal_only: bool = False
 
     def __post_init__(self):
         if self.ends <= self.starts:
@@ -105,6 +106,7 @@ class ExternalLesson:
             self.cancelled,
             self.choice_generic,
             self.has_alternatives,
+            self.personal_only,
         )
 
 

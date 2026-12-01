@@ -9,10 +9,27 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from studgroup.models import BackgroundProcess
 
-ProcessName = Literal["ai", "sdo", "telegram_outbox", "scheduler"]
+ProcessName = Literal["ai", "sdo", "telegram_outbox", "scheduler", "ranepa_public", "ranepa_lms"]
 ProcessAction = Literal["enable", "disable", "restart"]
-PROCESS_NAMES = ("ai", "sdo", "telegram_outbox", "scheduler")
+RANEPA_MODES = ("ranepa_public", "ranepa_lms")
+PROCESS_NAMES = ("ai", "sdo", "telegram_outbox", "scheduler", *RANEPA_MODES)
 ACTIONS = ("enable", "disable", "restart")
+
+
+async def process_override(db, name: ProcessName) -> bool | None:
+    """Read an explicit durable override; absence inherits the deployment default."""
+    if name not in PROCESS_NAMES:
+        raise ValueError("unknown_process")
+    row = await db.get(BackgroundProcess, name)
+    return row.enabled if row is not None else None
+
+
+async def schedule_view_enabled(db, settings) -> bool:
+    # Explicit public activation also enables the unified calendar view,
+    # including installations where the legacy view environment flag is off.
+    return settings.ranepa_schedule_view_enabled or (
+        await process_override(db, "ranepa_public") is True
+    )
 
 
 async def ensure_process(db, name: ProcessName) -> None:

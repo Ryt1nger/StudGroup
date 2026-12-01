@@ -28,7 +28,8 @@ from studgroup.models import (
     User,
     UserProfile,
 )
-from studgroup.process_runtime import ProcessGate, read_intent
+from studgroup.process_control import process_override
+from studgroup.process_runtime import ProcessGate, acknowledge_ranepa_modes, read_intent
 from studgroup.ranepa_browser import (
     BrowserResult,
     browser_trace,
@@ -69,7 +70,7 @@ from studgroup.ranepa_live_progress import live_progress
 from studgroup.ranepa_login import normalize_sdo_login
 from studgroup.ranepa_manual_captcha import offer_manual_captcha
 from studgroup.ranepa_materialization import materialize_verified_facts
-from studgroup.ranepa_personal import enrich_personal_links, remember_personal
+from studgroup.ranepa_personal import assert_account_epoch, enrich_personal_links, remember_personal
 from studgroup.ranepa_probe import SourceAccessError
 from studgroup.ranepa_proxy import current_proxy_url, playwright_proxy_settings
 from studgroup.ranepa_public import discover_public_group, read_public_browser
@@ -192,6 +193,7 @@ async def collect_bounded(
     series_id=None,
     first_week_anchor=None,
     lms_enrichment_enabled=True,
+    account_identity=None,
 ):
     token = browser_trace.set(trace)
     try:
@@ -218,6 +220,7 @@ async def collect_bounded(
                 series_id=series_id,
                 first_week_anchor=first_week_anchor,
                 lms_enrichment_enabled=lms_enrichment_enabled,
+                account_identity=account_identity,
             )
     except TimeoutError:
         if trace is not None:
@@ -447,6 +450,11 @@ async def _process_one(
             return "failed"
         code = group.academic_group_code
         credential_id = profile.sdu_credential_id
+        account_identity = (credential_id, profile.sdu_account_epoch)
+        lms_override = await process_override(db, "ranepa_lms")
+        lms_enrichment_enabled = (
+            settings.ranepa_lms_enrichment_enabled if lms_override is None else lms_override
+        )
         await db.commit()
     async with live_progress(
         engine,
@@ -570,7 +578,8 @@ async def _process_one(
                     stats=account_stats,
                     series_id=series_id,
                     first_week_anchor=group.first_week_anchor,
-                    lms_enrichment_enabled=settings.ranepa_lms_enrichment_enabled,
+                    lms_enrichment_enabled=lms_enrichment_enabled,
+                    account_identity=account_identity,
                     on_captcha=on_captcha
                     if pilot_group_id is not None
                     and settings.ranepa_crawl_notify_captcha_seen_enabled
@@ -727,6 +736,7 @@ async def _collect(
     series_id=None,
     first_week_anchor=None,
     lms_enrichment_enabled=True,
+    account_identity=None,
 ):
     try:
         async with async_playwright() as playwright:
@@ -1074,6 +1084,7 @@ async def _collect(
                     # Optional SDO link enrichment remains a separate transaction.
                     async with AsyncSession(engine) as db:
                         try:
+                            await assert_account_epoch(db, user_id, account_identity)
                             await remember_personal(
                                 db,
                                 group_id,
@@ -1103,6 +1114,7 @@ async def _collect(
                     if series_id is not None:
                         try:
                             async with AsyncSession(engine) as db:
+                                await assert_account_epoch(db, user_id, account_identity)
                                 reused = await reuse_common_links(
                                     db, group_id, user_id, week_start, series_id
                                 )
@@ -1202,6 +1214,7 @@ async def _collect(
                             trace.record("sdo_exits_finished")
                         if result.snapshot.lessons and (links or link_states or courses):
                             async with AsyncSession(engine) as db:
+                                await assert_account_epoch(db, user_id, account_identity)
                                 await enrich_personal_links(
                                     db,
                                     group_id,
@@ -1231,6 +1244,7 @@ async def _collect(
                     if result.snapshot.lessons:
                         try:
                             async with AsyncSession(engine) as db:
+                                await assert_account_epoch(db, user_id, account_identity)
                                 await materialize_verified_facts(
                                     db, group_id, user_id, result.snapshot.week_start
                                 )
@@ -1308,9 +1322,16 @@ def autonomous_captcha_budget(settings: Settings):
     return CaptchaBudget(None)
 
 
-async def scan_public_once(engine, today):
+async def scan_public_once(engine, today, settings=None):
     """One public group browser operation, mutually exclusive with an LK lease."""
     async with AsyncSession(engine) as db:
+        if settings is not None:
+            master = await process_override(db, "sdo")
+            public = await process_override(db, "ranepa_public")
+            if not (settings.ranepa_crawl_enabled if master is None else master) or not (
+                settings.ranepa_public_scan_enabled if public is None else public
+            ):
+                return "idle"
         target = await claim_public_group(db)
         await db.commit()
     if target is None:
@@ -1379,8 +1400,25 @@ async def run_forever(settings: Settings):
             wake = None
             try:
                 generation = await gate.begin()
-                if generation is None and gate.reported_status == "stopped":
+                # Public timetable does not need student credentials. Keep the
+                # same master switch, approval and durable browser lease.
+                public_ready = bool(
+                    gate.intent
+                    and gate.intent.enabled
+                    and legal_ready(settings)
+                    and settings.ranepa_access_approved
+                )
+                modes = await acknowledge_ranepa_modes(
+                    engine, settings, public_ready=public_ready, lk_ready=generation is not None
+                )
+                if generation is None:
                     heartbeat()
+                    if public_ready and modes["ranepa_public"].enabled:
+                        await scan_public_once(
+                            engine, datetime.now(ZoneInfo("Europe/Moscow")).date(), settings
+                        )
+                        heartbeat()
+                        delay = 15
                 if generation is not None:
                     heartbeat()
                     today = datetime.now(ZoneInfo("Europe/Moscow")).date()
@@ -1418,14 +1456,18 @@ async def run_forever(settings: Settings):
                     # work happens only at an idle safe point of the same worker.
                     if (
                         status in {"idle", "paused"}
-                        and settings.ranepa_public_scan_enabled
+                        and (
+                            await read_intent(
+                                engine, "ranepa_public", settings.ranepa_public_scan_enabled
+                            )
+                        ).enabled
                         and not await active_run(engine)
                         and (
                             await read_intent(engine, "sdo", settings.ranepa_crawl_enabled)
                         ).enabled
                     ):
-                        public_status = await scan_public_once(engine, today)
-                        if public_status != "idle":
+                        public_status = await scan_public_once(engine, today, settings)
+                        if public_status != "idle" and status != "paused":
                             status = public_status
                     heartbeat()
                     if status == "paused":
@@ -1443,6 +1485,8 @@ async def run_forever(settings: Settings):
                     delay = (
                         15
                         if status == "idle"
+                        else 15
+                        if status == "paused" and modes["ranepa_public"].enabled
                         else 300
                         if status == "paused"
                         else settings.ranepa_crawl_pause_seconds

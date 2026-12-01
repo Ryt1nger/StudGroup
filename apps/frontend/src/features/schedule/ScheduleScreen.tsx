@@ -105,20 +105,22 @@ export function ScheduleScreen() {
   const query = useScheduleQuery(days[0]!, days[6]!, allowed);
   const ranepa = useRanepaFreshnessQuery(days[0]!, days[6]!, allowed);
   const freshness = ranepa.data;
-  const knownSourceCheck = useRef<string | null>(null);
+  const knownSourceCheck = useRef<{ week: string; revision: string } | null>(null);
+  const sourceWeek = days[0]!;
+  // A null timestamp is a valid baseline for an unconnected student. Public
+  // activation or rollback can also change the projection without advancing LK.
+  const sourceRevision = freshness
+    ? JSON.stringify([freshness.last_success_at ?? null, freshness.complete, freshness.lessons])
+    : null;
 
-  // The queue acknowledgment is not a finished crawl. When a worker writes
-  // fresher source data, automatically update the visible calendar.
   useEffect(() => {
-    const checked = freshness?.last_success_at;
-    if (!checked) return;
-    if (knownSourceCheck.current === null) {
-      knownSourceCheck.current = checked;
-    } else if (knownSourceCheck.current !== checked) {
-      knownSourceCheck.current = checked;
+    if (sourceRevision === null) return;
+    const previous = knownSourceCheck.current;
+    knownSourceCheck.current = { week: sourceWeek, revision: sourceRevision };
+    if (previous?.week === sourceWeek && previous.revision !== sourceRevision) {
       void query.refetch();
     }
-  }, [freshness?.last_success_at, query.refetch]);
+  }, [sourceWeek, sourceRevision, query.refetch]);
 
   const features = useEventCapabilities();
   const groupEvents = useGroupEvents({ start: days[0]!, end: days[6]! });

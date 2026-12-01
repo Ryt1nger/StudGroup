@@ -76,6 +76,44 @@ describe('schedule (GET /v1/schedule)', () => {
     expect(calls).toBe(0);
   });
 
+  it('refreshes an unconnected student on first public data and on source rollback', async () => {
+    useScenario();
+    let scheduleCalls = 0;
+    let checked: string | null = null;
+    let lessons: Array<{ day: string; subject: string; starts: string; ends: string }> = [];
+    server.use(
+      http.get(`${API}/ranepa-schedule`, () => HttpResponse.json({
+        account_connected: false,
+        last_success_at: checked,
+        complete: lessons.length > 0,
+        lessons,
+        weeks: [],
+      })),
+      http.get(`${API}/schedule`, () => {
+        scheduleCalls += 1;
+        return undefined;
+      }),
+    );
+    const app = renderApp({ route: '/schedule' });
+    expect((await screen.findAllByText('Математический анализ')).length).toBeGreaterThan(0);
+    await waitFor(() => expect(
+      app.queryClient.getQueriesData({ queryKey: ['ranepa-freshness'] })[0]?.[1],
+    ).toMatchObject({ account_connected: false, last_success_at: null }));
+    let before = scheduleCalls;
+    checked = '2026-12-01T10:00:00Z';
+    lessons = [{ day: '2026-12-01', subject: 'История', starts: '09:00', ends: '10:20' }];
+    await act(async () => {
+      await app.queryClient.invalidateQueries({ queryKey: ['ranepa-freshness'] });
+    });
+    await waitFor(() => expect(scheduleCalls).toBeGreaterThan(before));
+    before = scheduleCalls;
+    lessons = [];
+    await act(async () => {
+      await app.queryClient.invalidateQueries({ queryKey: ['ranepa-freshness'] });
+    });
+    await waitFor(() => expect(scheduleCalls).toBeGreaterThan(before));
+  });
+
   it.each(['credentials_required', 'queued', 'running', 'cooldown'] as const)(
     'hides SDO maintenance details while the account state is %s and silently refreshes lessons',
     async (refreshState) => {

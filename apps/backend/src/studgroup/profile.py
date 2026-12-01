@@ -13,11 +13,11 @@ from urllib.parse import urlparse
 from cryptography.fernet import Fernet
 from fastapi import APIRouter, Depends, Header, Request
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
-from sqlalchemy import select, update
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from studgroup.api import ApiError, database
-from studgroup.models import Membership, User, UserProfile, WebSession
+from studgroup.models import User, UserProfile, WebSession
 from studgroup.ranepa_credential_store import CredentialStoreUnavailable, configured_store
 from studgroup.ranepa_login import normalize_sdo_login
 from studgroup.security import token_hash
@@ -218,6 +218,9 @@ async def update_profile(
     if row is None:
         row = UserProfile(user_id=user.id, updated_at=datetime.now(UTC))
         db.add(row)
+    if supplied_sdo or body.clear_sdu_password or "sdu_login" in fields:
+        await db.flush()
+        row = await db.get(UserProfile, user.id, with_for_update=True, populate_existing=True)
     store = configured_store(request.app.state.settings)
     ydb_record = None
     if store and row.sdu_credential_id:
@@ -302,12 +305,9 @@ async def update_profile(
     if body.clear_sdu_password or (
         "sdu_login" in fields and current_sdo_login != previous_sdo_login
     ):
-        # A revoked or replaced university account must not inherit old choices.
-        await db.execute(
-            update(Membership)
-            .where(Membership.user_id == user.id)
-            .values(ranepa_choice_memory=None)
-        )
+        from studgroup.ranepa_personal import reset_account_schedule
+
+        await reset_account_schedule(db, user.id, row)
     row.updated_at = datetime.now(UTC)
     if supplied_sdo and row.sdu_credential_id and not body.clear_sdu_password:
         from studgroup.ranepa_crawl_jobs import enqueue_new_group_account
