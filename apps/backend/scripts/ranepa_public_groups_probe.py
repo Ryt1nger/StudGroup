@@ -72,12 +72,15 @@ async def _scan(browser, item: dict, today) -> dict:
         "status": "failed",
         "captcha": False,
     }
+    stage = "discovery"
     try:
         discovered = await discover_public_group(page, code)
         result["uuid"] = str(discovered)
         result["stored_uuid_matches"] = stored_uuid is None or stored_uuid == str(discovered)
         discovery_finished = monotonic()
+        stage = "schedule"
         weeks = await read_public_browser(page, code, discovered, today)
+        stage = "structure"
         result.update(
             {
                 "status": "verified_public",
@@ -93,9 +96,11 @@ async def _scan(browser, item: dict, today) -> dict:
         )
     except SourceAccessError as error:
         result["error"] = str(error)
+        result["error_stage"] = stage
         result["captcha"] = str(error) == "captcha_required"
     except (PlaywrightError, TimeoutError):
         result["error"] = "browser_unavailable"
+        result["error_stage"] = stage
     finally:
         await context.close()
     cpu_after = _cpu_usage_usec()

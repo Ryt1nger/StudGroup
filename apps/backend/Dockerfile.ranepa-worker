@@ -14,6 +14,8 @@ COPY alembic.ini /app/
 COPY migrations /app/migrations
 COPY scripts/ranepa_browser_ui_probe.py /app/scripts/ranepa_browser_ui_probe.py
 COPY scripts/ranepa_public_groups_probe.py /app/scripts/ranepa_public_groups_probe.py
+COPY scripts/ranepa_auth_readonly.py /app/scripts/ranepa_auth_readonly.py
+COPY scripts/ranepa_lk_production_readonly_probe.py /app/scripts/ranepa_lk_production_readonly_probe.py
 RUN python -m playwright install --with-deps chromium && chmod -R a+rX /opt/playwright
 USER studgroup
 HEALTHCHECK --interval=30s --timeout=5s --start-period=120s --retries=3 CMD ["python", "-m", "studgroup.ranepa_worker_health"]

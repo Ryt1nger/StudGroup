@@ -91,14 +91,27 @@ async def inspect(
     local_db: bool,
     http_check: bool = False,
     show_matches: bool = False,
+    solve_captcha=None,
 ) -> dict:
+    async def verified_read(reader):
+        result = await reader()
+        if (
+            result.status == "captcha_required"
+            and solve_captcha is not None
+            and await solve_captcha(page)
+        ):
+            result = await reader()
+        return result
+
     async with async_playwright() as playwright:
         browser = await playwright.chromium.launch(headless=not headed)
         try:
             context = await browser.new_context(locale="ru-RU", timezone_id="Europe/Moscow")
             page = await context.new_page()
             if month:
-                selected = await read_month(page, login, password, code, monday.year, monday.month)
+                selected = await verified_read(
+                    lambda: read_month(page, login, password, code, monday.year, monday.month)
+                )
                 if selected.status != "preview_only":
                     return {"status": selected.status, "stage": "month"}
                 starts = date(monday.year, monday.month, 1)
@@ -116,7 +129,9 @@ async def inspect(
                         week <= card.day <= week + timedelta(days=6) for card in selected.cards
                     ):
                         continue
-                    result = await read_week(page, login, password, code, week)
+                    result = await verified_read(
+                        lambda week=week: read_week(page, login, password, code, week)
+                    )
                     if result.snapshot is None:
                         return {
                             "status": result.status,
@@ -126,7 +141,11 @@ async def inspect(
                     weeks_complete += 1
                     if sdo:
                         linked, states, courses = await resolve_sdo_exits(
-                            context, result, login, password
+                            context,
+                            result,
+                            login,
+                            password,
+                            solve_captcha=solve_captcha,
                         )
                         sdo_marked += sum(row.room == "СДО" for row in result.snapshot.lessons)
                         sdo_matched += len(linked)
@@ -158,12 +177,20 @@ async def inspect(
                     "complete": False,
                     **({"direct_http": await direct_http_check(context)} if http_check else {}),
                 }
-            result = await read_week(page, login, password, code, monday)
+            result = await verified_read(lambda: read_week(page, login, password, code, monday))
             if result.snapshot is None:
                 return {"status": result.status}
             rows = result.snapshot.indexed().values()
             linked, link_states, courses = (
-                await resolve_sdo_exits(context, result, login, password) if sdo else ({}, {}, {})
+                await resolve_sdo_exits(
+                    context,
+                    result,
+                    login,
+                    password,
+                    solve_captcha=solve_captcha,
+                )
+                if sdo
+                else ({}, {}, {})
             )
             local_ok = await local_db_check(result.snapshot) if local_db else None
             return {
