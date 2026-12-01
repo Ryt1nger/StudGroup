@@ -266,9 +266,7 @@ def visible_group_identity(text: str, code: str) -> bool:
     """Check the rendered schedule title, not a prefilled search input."""
     value = normalized(re.sub(r"[‐‑‒–—−]", "-", text))
     expected = normalized(group_code(code))
-    return bool(
-        re.search(r"расписание\s*:\s*" + re.escape(expected) + r"(?![\w-])", value)
-    )
+    return bool(re.search(r"расписание\s*:\s*" + re.escape(expected) + r"(?![\w-])", value))
 
 
 async def read_public_browser(page, code: str, group_uuid: UUID, today: date):
