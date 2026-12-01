@@ -6,7 +6,6 @@ that the source returned every lesson in the requested week.
 
 import re
 from datetime import date, time, timedelta
-from html import escape
 from urllib.parse import parse_qs, urlsplit
 from uuid import UUID
 
@@ -24,6 +23,7 @@ DAY_RE = re.compile(
     r"^(\d{1,2}[/.-]\d{1,2}[/.-]\d{4})\s+"
     r"(понедельник|вторник|среда|четверг|пятница|суббота|воскресенье|сегодня|завтра|вчера)$"
 )
+DATE_RE = re.compile(r"^(\d{1,2}[/.-]\d{1,2}[/.-]\d{4})$")
 LESSON_TIME_RE = re.compile(r"^(\d{1,2})\s*:\s*(\d{2})\s*[-–—]\s*(\d{1,2})\s*:\s*(\d{2})$")
 LESSON_TYPES = {
     "лекционные занятия",
@@ -93,15 +93,46 @@ def public_group_slots(snapshot: WeekSnapshot) -> WeekSnapshot:
     def slot(row):
         return (row.day, row.starts, row.ends, normalized(row.subject))
 
-    # If only one of several parallel rows is marked as a subgroup,
-    # redact the whole slot rather than leave an arbitrary other variant.
-    choice_keys = {slot(row) for row in rows if is_choice_subject(row.subject) or row.subgroup_hint}
+    variants = {}
+    for row in rows:
+        variants.setdefault(slot(row), set()).add(
+            (
+                normalized(row.teacher),
+                normalized(row.room),
+                normalized(row.subgroup_hint),
+            )
+        )
+    # A stream label on the public page is not necessarily a personal
+    # subgroup: common lectures are also labelled with their teaching stream.
+    # Redact a slot only when its subject is explicitly optional, it has an
+    # explicit subgroup marker, or the same subject/time has parallel cards.
+    choice_keys = {
+        slot(row)
+        for row in rows
+        if is_choice_subject(row.subject)
+        or bool(SUBGROUP_RE.fullmatch(row.subgroup_hint or ""))
+        or len(variants[slot(row)]) > 1
+    }
     shared = {}
     ordinary = []
     for row in rows:
         key = slot(row)
         if key not in choice_keys:
-            ordinary.append(row)
+            # Do not expose a source stream as a confirmed personal choice.
+            ordinary.append(
+                ExternalLesson(
+                    day=row.day,
+                    starts=row.starts,
+                    ends=row.ends,
+                    subject=row.subject,
+                    teacher=row.teacher,
+                    room=row.room,
+                    lesson_type=row.lesson_type,
+                    upstream_id=row.upstream_id,
+                    cancelled=row.cancelled,
+                    has_alternatives=row.has_alternatives,
+                )
+            )
             continue
         old = shared.get(key)
         shared[key] = ExternalLesson(
@@ -118,6 +149,94 @@ def public_group_slots(snapshot: WeekSnapshot) -> WeekSnapshot:
         snapshot.week_start,
         snapshot.week_end,
         tuple(ordinary) + tuple(shared.values()),
+    )
+
+
+def verified_public_dom_weeks(days: list[dict], code: str, today: date) -> tuple[WeekSnapshot, ...]:
+    """Build authoritative candidates from cards bound to their day containers.
+
+    The public page uses two adjacent week columns. Flattening the whole page
+    can associate a card with the wrong date and loses headings when controls
+    occur between the numeric date and weekday. The browser therefore returns
+    a small, deterministic projection of each ``.schedule-day`` container.
+    """
+    expected = group_code(code)
+    if not isinstance(days, list) or len(days) != 14:
+        raise SourceAccessError("public_date_coverage_unverified")
+    observed = []
+    lessons = []
+    for item in days:
+        if not isinstance(item, dict):
+            raise SourceAccessError("public_date_coverage_unverified")
+        date_text = " ".join(str(item.get("date") or "").split())
+        weekday = normalized(str(item.get("weekday") or ""))
+        match = DATE_RE.fullmatch(date_text)
+        if match is None or not weekday:
+            raise SourceAccessError("public_date_coverage_unverified")
+        day = _source_day(match.group(1), weekday, today=today)
+        observed.append(day)
+        cards = item.get("cards")
+        if not isinstance(cards, list):
+            raise SourceAccessError("public_card_coverage_unverified")
+        for card in cards:
+            if not isinstance(card, dict):
+                raise SourceAccessError("public_card_coverage_unverified")
+            clock = LESSON_TIME_RE.fullmatch(" ".join(str(card.get("time") or "").split()))
+            subject = " ".join(str(card.get("subject") or "").split())
+            if clock is None or not subject:
+                raise SourceAccessError("public_card_coverage_unverified")
+            room = " ".join(str(card.get("room") or "").split()) or None
+            teacher = " ".join(str(card.get("teacher") or "").split()) or None
+            stream = (
+                " | ".join(
+                    value
+                    for value in (
+                        " ".join(str(raw).split())
+                        for raw in (
+                            card.get("groups") if isinstance(card.get("groups"), list) else []
+                        )
+                    )
+                    if value
+                )
+                or None
+            )
+            try:
+                lessons.append(
+                    ExternalLesson(
+                        day=day,
+                        starts=time(int(clock[1]), int(clock[2])),
+                        ends=time(int(clock[3]), int(clock[4])),
+                        subject=subject,
+                        teacher=teacher,
+                        room=room,
+                        subgroup_hint=stream,
+                        cancelled=bool(card.get("cancelled")),
+                        has_alternatives=bool(card.get("has_alternatives")),
+                    )
+                )
+            except (TypeError, ValueError):
+                raise SourceAccessError("invalid_source_lesson") from None
+    start = observed[0]
+    if (
+        start.weekday() != 0
+        or tuple(observed) != tuple(start + timedelta(days=index) for index in range(14))
+        or not start <= today <= observed[-1]
+        or not lessons
+    ):
+        raise SourceAccessError("public_date_coverage_unverified")
+    try:
+        raw = WeekSnapshot(expected, start, observed[-1], tuple(lessons))
+        public = public_group_slots(raw)
+    except ValueError:
+        raise SourceAccessError("conflicting_source_lesson") from None
+    return tuple(
+        WeekSnapshot(
+            public.group_code,
+            monday,
+            monday + timedelta(days=6),
+            tuple(row for row in public.lessons if monday <= row.day <= monday + timedelta(days=6)),
+        )
+        for monday in (start, start + timedelta(days=7))
     )
 
 
@@ -299,43 +418,59 @@ async def read_public_browser(page, code: str, group_uuid: UUID, today: date):
     else:
         raise SourceAccessError("group_identity_not_confirmed")
     await scroll_public_page(page)
-    # Rendered text nodes preserve field boundaries while ignoring hidden
-    # alternate cards, scripts and templates. Offscreen visible DOM is retained.
-    chunks = await page.evaluate(
-        """() => {
-            const result = [];
-            const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-            for (let node; (node = walker.nextNode());) {
-                const parent = node.parentElement;
-                if (!parent || !node.textContent.trim()) continue;
-                if (parent.closest('script,style,noscript,svg,[hidden],[aria-hidden="true"]')) continue;
-                if (!parent.getClientRects().length) continue;
-                const style = getComputedStyle(parent);
-                if (style.visibility !== 'visible' || style.display === 'none') continue;
-                result.push(node.textContent.trim());
-            }
-            return result;
+    # Bind each card to its own day container. The source lays two weeks out in
+    # adjacent columns, and flattening all text can assign a card to a date in
+    # the other column. Do not click the source's alternative-lesson controls.
+    days = await page.evaluate(
+        r"""() => {
+            const text = (root, selector) => root.querySelector(selector)?.textContent?.trim() || '';
+            return [...document.querySelectorAll('.schedule-day')].map((day) => ({
+                date: text(day, '.schedule_day_date'),
+                weekday: text(day, '.schedule_day_day'),
+                cards: [...day.querySelectorAll('.pair')].map((pair) => {
+                    const body = pair.textContent || '';
+                    return {
+                        time: text(pair, '.time'),
+                        room: text(pair, '.room'),
+                        subject: text(pair, '.disc'),
+                        teacher: text(pair, '.lect'),
+                        groups: [...pair.querySelectorAll('.groups')]
+                            .map((node) => node.textContent.trim()).filter(Boolean),
+                        cancelled: /\bотмен(?:ено|ена|ены)\b/i.test(body),
+                        has_alternatives: /(?:^|\s)др\.?\s*занятия(?:\s|$)/i.test(body),
+                    };
+                }),
+            }));
         }"""
     )
-    html = "".join(f"<div>{escape(chunk)}</div>" for chunk in chunks)
-    if len(html.encode()) > 2_000_000:
+    if len(str(days).encode()) > 2_000_000:
         raise SourceAccessError("response_too_large")
-    return verified_public_weeks(html, code, today)
+    return verified_public_dom_weeks(days, code, today)
 
 
 async def discover_public_group(page, code: str) -> UUID:
     """Select an exact visible academic group, not a guessed UUID."""
     await page.goto(SCHEDULE_URL, wait_until="domcontentloaded", timeout=25000)
-    await page.wait_for_timeout(1500)
-    if "captcha" in normalized(await page.title()):
-        raise SourceAccessError("captcha_required")
-    body = normalized(await page.locator("body").inner_text())
-    if any(marker in body for marker in ("captcha", "капча", "проверка, что вы не робот")):
-        raise SourceAccessError("captcha_required")
-    tab = page.get_by_text("Академ. группы", exact=False).first
-    if await tab.is_visible():
-        await tab.click(timeout=3000)
+    # The root selector page loads its controls asynchronously and is notably
+    # slower than a direct UUID page. Wait for the real group input instead of
+    # assuming the first DOMContentLoaded shell is complete.
+    for _ in range(25):
+        if "captcha" in normalized(await page.title()):
+            raise SourceAccessError("captcha_required")
+        body = normalized(await page.locator("body").inner_text())
+        if any(marker in body for marker in ("captcha", "капча", "проверка, что вы не робот")):
+            raise SourceAccessError("captcha_required")
+        tab = page.get_by_text("Академ. группы", exact=False).first
+        if await tab.is_visible():
+            await tab.click(timeout=3000)
+        group_input = page.locator("input.schedule-control-input")
+        if await group_input.count() and await group_input.first.is_visible():
+            break
+        await page.wait_for_timeout(1000)
+    else:
+        raise SourceAccessError("group_controls_not_found")
     for selector in (
+        "input.schedule-control-input",
         'input[placeholder*="групп" i]',
         'input[role="combobox"]',
         'input[type="search"]',
@@ -346,14 +481,24 @@ async def discover_public_group(page, code: str) -> UUID:
             control = controls.nth(index)
             if not await control.is_visible():
                 continue
-            await control.fill(code, timeout=3000)
-            await page.wait_for_timeout(1200)
-            options = page.get_by_role("option")
             matches = []
-            for n in range(min(await options.count(), 50)):
-                option = options.nth(n)
-                if await option.is_visible() and exact_code_match(await option.inner_text(), code):
-                    matches.append(option)
+            await control.fill("", timeout=3000)
+            await control.press_sequentially(code, delay=75, timeout=5000)
+            # The live site renders autocomplete rows as plain <li> nodes,
+            # without an ARIA option role. Keep role support for compatible
+            # layouts, but do not depend on it.
+            options = page.locator('[role="option"], li')
+            for _ in range(12):
+                matches = []
+                for n in range(min(await options.count(), 100)):
+                    option = options.nth(n)
+                    if await option.is_visible() and exact_code_match(
+                        await option.inner_text(), code
+                    ):
+                        matches.append(option)
+                if matches:
+                    break
+                await page.wait_for_timeout(500)
             if len(matches) > 1:
                 raise SourceAccessError("ambiguous_group")
             if len(matches) != 1:
@@ -362,7 +507,12 @@ async def discover_public_group(page, code: str) -> UUID:
             submit = page.get_by_role("button", name="Смотреть расписание")
             if await submit.is_visible():
                 await submit.click(timeout=3000)
-            await page.wait_for_timeout(1500)
+            for _ in range(20):
+                url = urlsplit(page.url)
+                params = parse_qs(url.query)
+                if url.hostname == "my.ranepa.ru" and params.get("by") == ["agroup"]:
+                    break
+                await page.wait_for_timeout(500)
             url = urlsplit(page.url)
             params = parse_qs(url.query)
             if url.hostname != "my.ranepa.ru" or params.get("by") != ["agroup"]:
@@ -371,7 +521,12 @@ async def discover_public_group(page, code: str) -> UUID:
             if len(values) != 1:
                 raise SourceAccessError("group_identity_not_confirmed")
             try:
-                return UUID(values[0])
+                discovered = UUID(values[0])
             except ValueError:
                 raise SourceAccessError("group_identity_not_confirmed") from None
+            # URL mutation starts before the full schedule navigation settles.
+            # A second reader navigation during that transition is aborted by
+            # Chromium, so wait for the discovered page before returning.
+            await page.wait_for_load_state("domcontentloaded", timeout=25000)
+            return discovered
     raise SourceAccessError("group_not_found")
