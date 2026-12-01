@@ -283,6 +283,8 @@ class UserProfile(Base):
     sdu_password_encrypted: Mapped[str | None] = mapped_column(Text)
     # Opaque pointer only. The login and ciphertext live in YDB after cutover.
     sdu_credential_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    # Account lifecycle fence: a late read must not repopulate revoked/replaced data.
+    sdu_account_epoch: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     sdu_setup_skipped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # One-time, server-side first-visit announcement receipt (shared across devices).
     sdo_launch_prompt_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

@@ -69,7 +69,7 @@ from studgroup.ranepa_live_progress import live_progress
 from studgroup.ranepa_login import normalize_sdo_login
 from studgroup.ranepa_manual_captcha import offer_manual_captcha
 from studgroup.ranepa_materialization import materialize_verified_facts
-from studgroup.ranepa_personal import enrich_personal_links, remember_personal
+from studgroup.ranepa_personal import assert_account_epoch, enrich_personal_links, remember_personal
 from studgroup.ranepa_probe import SourceAccessError
 from studgroup.ranepa_proxy import current_proxy_url, playwright_proxy_settings
 from studgroup.ranepa_public import discover_public_group, read_public_browser
@@ -192,6 +192,7 @@ async def collect_bounded(
     series_id=None,
     first_week_anchor=None,
     lms_enrichment_enabled=True,
+    account_identity=None,
 ):
     token = browser_trace.set(trace)
     try:
@@ -218,6 +219,7 @@ async def collect_bounded(
                 series_id=series_id,
                 first_week_anchor=first_week_anchor,
                 lms_enrichment_enabled=lms_enrichment_enabled,
+                account_identity=account_identity,
             )
     except TimeoutError:
         if trace is not None:
@@ -447,6 +449,7 @@ async def _process_one(
             return "failed"
         code = group.academic_group_code
         credential_id = profile.sdu_credential_id
+        account_identity = (credential_id, profile.sdu_account_epoch)
         await db.commit()
     async with live_progress(
         engine,
@@ -571,6 +574,7 @@ async def _process_one(
                     series_id=series_id,
                     first_week_anchor=group.first_week_anchor,
                     lms_enrichment_enabled=settings.ranepa_lms_enrichment_enabled,
+                    account_identity=account_identity,
                     on_captcha=on_captcha
                     if pilot_group_id is not None
                     and settings.ranepa_crawl_notify_captcha_seen_enabled
@@ -727,6 +731,7 @@ async def _collect(
     series_id=None,
     first_week_anchor=None,
     lms_enrichment_enabled=True,
+    account_identity=None,
 ):
     try:
         async with async_playwright() as playwright:
@@ -1074,6 +1079,7 @@ async def _collect(
                     # Optional SDO link enrichment remains a separate transaction.
                     async with AsyncSession(engine) as db:
                         try:
+                            await assert_account_epoch(db, user_id, account_identity)
                             await remember_personal(
                                 db,
                                 group_id,
@@ -1103,6 +1109,7 @@ async def _collect(
                     if series_id is not None:
                         try:
                             async with AsyncSession(engine) as db:
+                                await assert_account_epoch(db, user_id, account_identity)
                                 reused = await reuse_common_links(
                                     db, group_id, user_id, week_start, series_id
                                 )
@@ -1202,6 +1209,7 @@ async def _collect(
                             trace.record("sdo_exits_finished")
                         if result.snapshot.lessons and (links or link_states or courses):
                             async with AsyncSession(engine) as db:
+                                await assert_account_epoch(db, user_id, account_identity)
                                 await enrich_personal_links(
                                     db,
                                     group_id,
@@ -1231,6 +1239,7 @@ async def _collect(
                     if result.snapshot.lessons:
                         try:
                             async with AsyncSession(engine) as db:
+                                await assert_account_epoch(db, user_id, account_identity)
                                 await materialize_verified_facts(
                                     db, group_id, user_id, result.snapshot.week_start
                                 )

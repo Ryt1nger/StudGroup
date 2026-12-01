@@ -6,15 +6,17 @@ import re
 from datetime import UTC, date, datetime, time, timedelta
 from hashlib import sha256
 from urllib.parse import parse_qsl, urlsplit
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import delete, or_, select, update
 
 from studgroup.models import (
     Group,
     GroupOfficialSubject,
     Membership,
     MemberSubgroup,
+    RanepaMaterializationReceipt,
     RanepaPersonalSnapshot,
     SubjectSplit,
     UserProfile,
@@ -482,6 +484,44 @@ def _display_link_from_candidates(row, historical_by_course=None, confirmed_by_i
         return None
 
 
+async def reset_account_schedule(db, user_id, profile):
+    """Retire only this account's private cache on identity change/revocation.
+
+    Public schedules and other students' own snapshots remain untouched.
+    A new account must establish its own verification from scratch.
+    Caller holds the profile row lock and owns the transaction.
+    """
+    if profile is not None:
+        profile.sdu_account_epoch = uuid4()
+    await db.execute(
+        update(Membership).where(Membership.user_id == user_id).values(ranepa_choice_memory=None)
+    )
+    await db.execute(
+        delete(RanepaMaterializationReceipt).where(
+            or_(
+                RanepaMaterializationReceipt.source_user_id == user_id,
+                RanepaMaterializationReceipt.recipient_user_id == user_id,
+            )
+        )
+    )
+    await db.execute(
+        delete(RanepaPersonalSnapshot).where(RanepaPersonalSnapshot.user_id == user_id)
+    )
+
+
+async def assert_account_epoch(db, user_id, account_identity):
+    """Lock the profile before all production crawl writes; no secrets are passed."""
+    if account_identity is None:
+        return  # Isolated fixtures and offline imports.
+    profile = await db.get(UserProfile, user_id, with_for_update=True, populate_existing=True)
+    if (
+        profile is None
+        or not profile.sdu_credential_id
+        or (profile.sdu_credential_id, profile.sdu_account_epoch) != account_identity
+    ):
+        raise ValueError("account_identity_changed")
+
+
 async def remember_personal(
     db,
     group_id,
@@ -523,6 +563,11 @@ async def remember_personal(
         current_check = checked_at if checked_at.tzinfo else checked_at.replace(tzinfo=UTC)
         if previous_check > current_check:
             return "ignored"
+    if existing is not None and existing.source_complete and not (
+        group_identity_verified and source_complete
+    ):
+        # Incomplete refresh cannot replace a last complete source version.
+        return "ignored"
     cached_links, course_candidates, subject_courses = await _verified_sdo_link_cache(
         db, group_id, user_id
     )
@@ -844,7 +889,7 @@ async def personal_period(db, group_id, user_id, start: date, end: date):
         cursor = max(start, row.week_start)
         while cursor <= min(end, row.week_end):
             covered.add(cursor)
-            if row.identity_verified:
+            if row.identity_verified and row.source_complete:
                 verified_covered.add(cursor)
             cursor += timedelta(days=1)
         source_rows = json.loads(row.rows_json)
@@ -897,7 +942,9 @@ async def personal_period(db, group_id, user_id, start: date, end: date):
             {
                 "week_start": row.week_start,
                 "week_end": row.week_end,
-                "source_checked_at": row.checked_at if row.identity_verified else None,
+                "source_checked_at": (
+                    row.checked_at if row.identity_verified and row.source_complete else None
+                ),
                 "materialized_at": max(
                     (
                         datetime.fromisoformat(lesson["materialized_at"])
@@ -989,7 +1036,11 @@ async def personal_period(db, group_id, user_id, start: date, end: date):
         # oldest_required_checked_at.
         "last_success_at": max((row.checked_at for row in snapshots), default=None),
         "oldest_required_checked_at": (
-            min(row.checked_at for row in snapshots if row.identity_verified)
+            min(
+                row.checked_at
+                for row in snapshots
+                if row.identity_verified and row.source_complete
+            )
             if len(verified_covered) == dates
             else None
         ),
