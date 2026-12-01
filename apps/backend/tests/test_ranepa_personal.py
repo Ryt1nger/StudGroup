@@ -1196,7 +1196,9 @@ def test_public_coverage_replaces_provisional_but_preserves_far_horizon():
         ("2026-12-21", "История", "09:00:00"),
     }
     assert not result["complete"]
-    assert overlay_verified_public(personal, [], []) is personal
+    fallback = overlay_verified_public(personal, [], [])
+    assert len(fallback["lessons"]) == len(personal["lessons"])
+    assert all(row["schedule_source"] == "lk_preliminary" for row in fallback["lessons"])
 
 
 def test_public_choice_uses_only_exact_verified_own_variant():
@@ -1291,3 +1293,22 @@ def test_public_alternative_slot_resolves_only_unique_own_lk_discipline():
     result = overlay_verified_public(personal, [base], [base["day"]])
     assert result["lessons"][0]["subject"] == base["subject"]
     assert result["lessons"][0]["room"] == "305"
+
+
+def test_cancelled_public_generic_slot_remains_visible_without_personal_details():
+    from studgroup.ranepa_personal import overlay_verified_public, personal_student_rows
+
+    row = {
+        "day": "2026-12-01",
+        "starts": "10:40:00",
+        "ends": "12:00:00",
+        "subject": "Элективные дисциплины",
+        "teacher": "Чужой",
+        "room": "Зал",
+        "cancelled": True,
+    }
+    personal = {"start": date(2026, 12, 1), "end": date(2026, 12, 1), "lessons": []}
+    result = personal_student_rows(overlay_verified_public(personal, [row], [row["day"]]))
+    assert len(result) == 1
+    assert result[0]["cancelled"]
+    assert result[0]["teacher"] is None and result[0]["room"] is None

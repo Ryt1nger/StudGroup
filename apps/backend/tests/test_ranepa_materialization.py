@@ -872,3 +872,40 @@ def test_connected_account_cannot_be_covered_before_own_lk_read(tmp_path):
             await engine.dispose()
 
     asyncio.run(scenario())
+
+
+def test_explicit_personal_only_provenance_never_materializes_to_peers(tmp_path):
+    async def scenario():
+        engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/private.db")
+        try:
+            group_id, users, _, _ = await fixture(engine)
+            private = ExternalLesson(
+                WEEK, time(13), time(14), "Личный предмет", personal_only=True
+            )
+            snapshot = WeekSnapshot(CODE, WEEK, WEEK + timedelta(days=6), (private,))
+            async with AsyncSession(engine) as db:
+                db.add(UserProfile(user_id=users[0], sdu_credential_id=UUID(int=1234)))
+                await db.flush()
+                await remember_personal(
+                    db,
+                    group_id,
+                    users[0],
+                    snapshot,
+                    group_identity_verified=True,
+                    source_complete=True,
+                    checked_at=CHECKED + timedelta(minutes=1),
+                )
+                await materialize_verified_facts(db, group_id, users[0], WEEK)
+                own = await personal_period(db, group_id, users[0], WEEK, WEEK)
+                assert any(row.get("personal_only") for row in own["lessons"])
+                peer = await personal_with_group_fallback(db, group_id, users[1], WEEK, WEEK)
+                assert all(row["subject"] != private.subject for row in peer["lessons"])
+                profile = await db.get(UserProfile, users[0])
+                profile.sdu_credential_id = None
+                await db.flush()
+                disconnected = await personal_period(db, group_id, users[0], WEEK, WEEK)
+                assert all(row["subject"] != private.subject for row in disconnected["lessons"])
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())

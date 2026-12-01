@@ -107,6 +107,7 @@ def encode_rows(snapshot: WeekSnapshot) -> str:
                 "cancelled": item.cancelled,
                 **({"choice_generic": True} if item.choice_generic else {}),
                 **({"has_alternatives": True} if item.has_alternatives else {}),
+                **({"personal_only": True} if item.personal_only else {}),
             }
         )
     rows.sort(
@@ -159,6 +160,8 @@ async def remember_snapshot(
         raise ValueError("empty_source_requires_review")
     names = {}
     for row in snapshot.indexed().values():
+        if row.personal_only:
+            raise ValueError("personal_lesson_in_public_snapshot")
         name = " ".join(row.subject.split())
         if not name or len(name) > 255:
             raise ValueError("invalid_official_subject")
@@ -324,11 +327,11 @@ async def claim_public_group(db, now=None):
 
 async def finish_public_group(db, group_id, code, token, *, group_uuid=None, weeks=(), error=None):
     """Publish all verified weeks atomically, or preserve the previous complete version."""
+    group = await db.get(Group, group_id, with_for_update=True)
     source = await db.get(GroupScheduleSource, group_id, with_for_update=True)
-    group = await db.get(Group, group_id)
     if source is None or group is None or source.scan_token != token:
         return False
-    if normalized(group.academic_group_code) != normalized(code):
+    if group.status != "active" or normalized(group.academic_group_code) != normalized(code):
         return False
     now = datetime.now(UTC)
     if error is None:
@@ -351,6 +354,46 @@ async def finish_public_group(db, group_id, code, token, *, group_uuid=None, wee
                 expected_uuid=group_uuid,
             )
         source.sync_enabled = True
+        # Identical official codes represent one public timetable, not one
+        # student identity. Publish the exact same verified weeks to each
+        # active alias in this transaction; do not copy any LK data.
+        aliases = (
+            await db.scalars(
+                select(Group)
+                .where(
+                    Group.id != group_id,
+                    Group.status == "active",
+                    Group.academic_group_code == group.academic_group_code,
+                    select(Membership.id)
+                    .where(Membership.group_id == Group.id, Membership.status == "active")
+                    .exists(),
+                )
+                .order_by(Group.id)
+                .with_for_update()
+            )
+        ).all()
+        for alias in aliases:
+            alias_source = await db.get(GroupScheduleSource, alias.id, with_for_update=True)
+            if alias_source and alias_source.upstream_group_uuid not in (None, group_uuid):
+                # A conflicting mapping needs independent review. Never
+                # erase it or publish another source over its existing data.
+                continue
+            if alias_source is None:
+                alias_source = await configure_source(db, alias.id, code, group_uuid)
+            else:
+                alias_source.upstream_group_uuid = group_uuid
+            for week in weeks:
+                await remember_snapshot(
+                    db,
+                    alias.id,
+                    week,
+                    checked_at=now,
+                    source_complete=True,
+                    expected_uuid=group_uuid,
+                )
+            alias_source.sync_enabled = True
+            alias_source.last_checked_at = now
+            alias_source.last_error = None
     else:
         source.last_error = error[:80]
     source.last_checked_at = now

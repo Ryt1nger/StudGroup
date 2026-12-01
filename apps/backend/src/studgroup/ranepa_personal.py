@@ -209,13 +209,13 @@ def personal_student_rows(personal, additional=()):
             selected["choice_slot"] = True
         else:
             active = [row for row in variants if not row.get("cancelled")]
-            if not active:
-                continue
-            selected = _generic_choice(active[0])
-            if active[0].get("schedule_source"):
-                selected["schedule_source"] = active[0]["schedule_source"]
-            # Ambiguous verified own data is not a reason to guess from memory.
-            remembered = _remembered_choice(personal, active[0]) if not own else None
+            representative = active[0] if active else variants[0]
+            selected = _generic_choice(representative)
+            selected["cancelled"] = not active
+            if representative.get("schedule_source"):
+                selected["schedule_source"] = representative["schedule_source"]
+            # Ambiguous or cancelled data is not a reason to guess from memory.
+            remembered = _remembered_choice(personal, representative) if active and not own else None
             if remembered:
                 selected.update(remembered)
             selected["choice_slot"] = True
@@ -914,6 +914,13 @@ async def personal_period(db, group_id, user_id, start: date, end: date):
             }
         )
         for lesson in source_rows:
+            if lesson.get("personal_only") and (
+                not connected
+                or not row.identity_verified
+                or not row.source_complete
+                or lesson.get("source_scope") in {"common", "subgroup"}
+            ):
+                continue
             if start <= date.fromisoformat(lesson["day"]) <= end:
                 lessons.append(
                     {
@@ -933,6 +940,7 @@ async def personal_period(db, group_id, user_id, start: date, end: date):
                             and lesson.get("source_scope") not in {"common", "subgroup"}
                         ),
                         "choice_generic": bool(lesson.get("choice_generic")),
+                        **({"personal_only": True} if lesson.get("personal_only") else {}),
                         "source_split_id": lesson.get("source_split_id"),
                         "source_subgroup_id": lesson.get("source_subgroup_id"),
                         "online_url": lesson.get("online_url"),
@@ -1067,7 +1075,7 @@ async def _personal_with_group_fallback(db, group_id, user_id, start: date, end:
         for lesson in json.loads(source.rows_json):
             # Re-shared rows are not independently verified by this account.
             # A subgroup change must not relabel another peer's lesson.
-            if lesson.get("source_scope") in {"common", "subgroup"}:
+            if lesson.get("source_scope") in {"common", "subgroup"} or lesson.get("personal_only"):
                 continue
             if not start <= date.fromisoformat(lesson["day"]) <= end:
                 continue
@@ -1149,13 +1157,24 @@ def overlay_verified_public(personal, public_rows, covered_dates):
     """
     dates = set(covered_dates)
     if not dates:
-        return personal
+        return {
+            **personal,
+            "lessons": [
+                {**row, "schedule_source": "lk_preliminary"} for row in personal["lessons"]
+            ],
+        }
     configured = personal.get("choice_subjects", ())
     own_rows = personal["lessons"]
+    public_keys = {_choice_slot(row, configured) for row in public_rows}
     result = [
         {**row, "schedule_source": "lk_preliminary"}
         for row in own_rows
-        if row["day"] not in dates or (row.get("personal_verified") and row.get("personal_only"))
+        if row["day"] not in dates
+        or (
+            row.get("personal_verified")
+            and row.get("personal_only")
+            and _choice_slot(row, configured) not in public_keys
+        )
     ]
 
     def time_slot(row):
@@ -1183,6 +1202,7 @@ def overlay_verified_public(personal, public_rows, covered_dates):
                 for item in own_rows
                 if item.get("personal_verified")
                 and not item.get("choice_generic")
+                and not item.get("personal_only")
                 and not item.get("cancelled")
                 and time_slot(item) == time_slot(row)
             ]

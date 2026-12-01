@@ -285,3 +285,67 @@ def test_public_queue_claim_is_exclusive_and_failure_keeps_snapshot(tmp_path):
             await engine.dispose()
 
     asyncio.run(scenario())
+
+
+def test_one_verified_public_scan_publishes_to_all_active_same_code_aliases(tmp_path):
+    async def scenario():
+        engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/aliases.db")
+        try:
+            async with engine.begin() as connection:
+                await connection.run_sync(Base.metadata.create_all)
+            async with AsyncSession(engine) as db:
+                groups = [
+                    Group(
+                        id=UUID(int=100 + i),
+                        telegram_chat_id=-97000 - i,
+                        name=f"Group {i}",
+                        academic_group_code=CODE if i != 2 else "OTHER-CODE",
+                        timezone="Europe/Moscow",
+                    )
+                    for i in range(3)
+                ]
+                user = User(id=uuid4(), telegram_user_id=97001, display_name="Test")
+                db.add_all([*groups, user])
+                await db.flush()
+                db.add_all(
+                    [
+                        Membership(
+                            group_id=group.id,
+                            user_id=user.id,
+                            role="student",
+                            status="active",
+                        )
+                        for group in groups
+                    ]
+                )
+                await db.flush()
+                first = await claim_public_group(db)
+                assert first is not None
+                group_id, code, _, token = first
+                assert code == CODE
+                week = make_week()
+                next_week = WeekSnapshot(
+                    CODE,
+                    week.week_end + timedelta(days=1),
+                    week.week_end + timedelta(days=7),
+                    (),
+                )
+                assert await finish_public_group(
+                    db, group_id, code, token, group_uuid=INTERNAL_ID, weeks=(week, next_week)
+                )
+                for alias in groups[:2]:
+                    rows, covered = await verified_public_period(
+                        db, alias.id, week.week_start, next_week.week_end
+                    )
+                    assert len(rows) == 1 and len(covered) == 14
+                    source = await db.get(GroupScheduleSource, alias.id)
+                    assert source.upstream_group_uuid == INTERNAL_ID
+                assert await verified_public_period(
+                    db, groups[2].id, week.week_start, next_week.week_end
+                ) == ([], [])
+                following = await claim_public_group(db)
+                assert following is not None and following[0] == groups[2].id
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())

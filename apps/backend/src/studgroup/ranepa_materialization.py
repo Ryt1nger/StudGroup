@@ -77,6 +77,8 @@ def _shared_row(
 
 def _preserve_verified_link(incoming, previous):
     """Keep a confirmed link only if the meeting identity has not changed."""
+    if incoming.get("choice_generic"):
+        return
     if normalized(previous.get("teacher")) != normalized(incoming.get("teacher")) or normalized(
         previous.get("room")
     ) != normalized(incoming.get("room")):
@@ -155,7 +157,7 @@ async def materialize_verified_facts(db, group_id, source_user_id, week_start, *
         if not isinstance(row, dict):
             raise TypeError("invalid_source_lesson")
         # Never retransmit projected rows, even after a recipient's own read.
-        if row.get("source_scope") in {"common", "subgroup"}:
+        if row.get("source_scope") in {"common", "subgroup"} or row.get("personal_only"):
             continue
         own_count += 1
         if not week_start <= datetime.fromisoformat(row["day"]).date() <= source.week_end:
