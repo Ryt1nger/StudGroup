@@ -127,6 +127,7 @@ async def acknowledge_ranepa_modes(engine, settings, *, public_ready, lk_ready):
         ("ranepa_lms", settings.ranepa_lms_enrichment_enabled, lk_ready),
     )
     intents = {}
+    reports = []
     async with AsyncSession(engine) as db:
         for name, default, ready in defaults:
             row = await db.get(BackgroundProcess, name)
@@ -143,7 +144,9 @@ async def acknowledge_ranepa_modes(engine, settings, *, public_ready, lk_ready):
                 or row.heartbeat_at is None
                 or datetime.now(UTC) - utc(row.heartbeat_at) >= timedelta(seconds=30)
             ):
-                await report_process(engine, settings, name, intent.generation, status)
+                reports.append((name, intent.generation, status))
+    for name, generation, status in reports:
+        await report_process(engine, settings, name, generation, status)
     return intents
 
 

@@ -1352,3 +1352,50 @@ def test_public_only_calendar_updates_freshness_without_lk(client):
     assert body["account_connected"] is False
     assert len(body["lessons"]) == 1
     assert body["lessons"][0]["schedule_source"] == "public"
+
+
+def test_owner_public_mode_enables_calendar_and_rolls_back_without_deleting_snapshots(client):
+    from studgroup.ranepa_storage import configure_source, remember_snapshot, verified_public_period
+
+    settings = client.app.state.settings
+    settings.bot_admin_user_id = 1
+    settings.ranepa_schedule_view_enabled = False
+    monday = date(2026, 11, 30)
+    snapshot = WeekSnapshot(
+        CODE,
+        monday,
+        monday + timedelta(days=6),
+        (ExternalLesson(monday, time(9), time(10), "Публичная дисциплина"),),
+    )
+
+    async def seed():
+        async with AsyncSession(client.app.state.engine, expire_on_commit=False) as db:
+            group = await db.scalar(select(Group).where(Group.telegram_chat_id == -1001))
+            group.academic_group_code = CODE
+            upstream_uuid = uuid4()
+            source = await configure_source(db, group.id, CODE, upstream_uuid)
+            await remember_snapshot(
+                db, group.id, snapshot, source_complete=True, expected_uuid=upstream_uuid
+            )
+            source.sync_enabled = True
+            await db.commit()
+            return group.id
+
+    group_id = asyncio.run(seed())
+    url = "/v1/schedule?start=2026-11-30&end=2026-12-06"
+    assert client.post("/v1/admin/processes/ranepa_public/enable", headers=AUTH).status_code == 202
+    response = client.get(url, headers=AUTH)
+    assert response.status_code == 200
+    lesson = next(row for row in response.json()["lessons"] if row["subject"] == "Публичная дисциплина")
+    assert client.get(f"/v1/lessons/{lesson['id']}/subject", headers=AUTH).status_code == 200
+    assert client.post("/v1/admin/processes/ranepa_public/disable", headers=AUTH).status_code == 202
+    assert all(row["subject"] != "Публичная дисциплина" for row in client.get(url, headers=AUTH).json()["lessons"])
+    assert settings.ranepa_schedule_view_enabled is False
+    assert client.post("/v1/admin/processes/ranepa_public/enable", headers=AUTH).status_code == 202
+
+    async def retained():
+        async with AsyncSession(client.app.state.engine) as db:
+            rows, covered = await verified_public_period(db, group_id, monday, snapshot.week_end)
+            assert len(rows) == 1 and len(covered) == 7
+
+    asyncio.run(retained())

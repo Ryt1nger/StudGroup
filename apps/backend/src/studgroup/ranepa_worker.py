@@ -1322,9 +1322,16 @@ def autonomous_captcha_budget(settings: Settings):
     return CaptchaBudget(None)
 
 
-async def scan_public_once(engine, today):
+async def scan_public_once(engine, today, settings=None):
     """One public group browser operation, mutually exclusive with an LK lease."""
     async with AsyncSession(engine) as db:
+        if settings is not None:
+            master = await process_override(db, "sdo")
+            public = await process_override(db, "ranepa_public")
+            if not (settings.ranepa_crawl_enabled if master is None else master) or not (
+                settings.ranepa_public_scan_enabled if public is None else public
+            ):
+                return "idle"
         target = await claim_public_group(db)
         await db.commit()
     if target is None:
@@ -1407,7 +1414,9 @@ async def run_forever(settings: Settings):
                 if generation is None:
                     heartbeat()
                     if public_ready and modes["ranepa_public"].enabled:
-                        await scan_public_once(engine, datetime.now(ZoneInfo("Europe/Moscow")).date())
+                        await scan_public_once(
+                            engine, datetime.now(ZoneInfo("Europe/Moscow")).date(), settings
+                        )
                         heartbeat()
                         delay = 15
                 if generation is not None:
@@ -1455,7 +1464,7 @@ async def run_forever(settings: Settings):
                             await read_intent(engine, "sdo", settings.ranepa_crawl_enabled)
                         ).enabled
                     ):
-                        public_status = await scan_public_once(engine, today)
+                        public_status = await scan_public_once(engine, today, settings)
                         if public_status != "idle" and status != "paused":
                             status = public_status
                     heartbeat()
