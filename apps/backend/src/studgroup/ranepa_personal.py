@@ -563,8 +563,10 @@ async def remember_personal(
         current_check = checked_at if checked_at.tzinfo else checked_at.replace(tzinfo=UTC)
         if previous_check > current_check:
             return "ignored"
-    if existing is not None and existing.source_complete and not (
-        group_identity_verified and source_complete
+    if (
+        existing is not None
+        and existing.source_complete
+        and not (group_identity_verified and source_complete)
     ):
         # Incomplete refresh cannot replace a last complete source version.
         return "ignored"
@@ -1037,9 +1039,7 @@ async def personal_period(db, group_id, user_id, start: date, end: date):
         "last_success_at": max((row.checked_at for row in snapshots), default=None),
         "oldest_required_checked_at": (
             min(
-                row.checked_at
-                for row in snapshots
-                if row.identity_verified and row.source_complete
+                row.checked_at for row in snapshots if row.identity_verified and row.source_complete
             )
             if len(verified_covered) == dates
             else None
