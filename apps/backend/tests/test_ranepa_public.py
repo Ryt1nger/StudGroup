@@ -220,3 +220,14 @@ def test_public_date_heading_can_be_split_and_alternative_marker_is_retained():
     result = extract_public_schedule(html, CODE, MON, SUN)
     assert len(result.lessons) == 1
     assert result.lessons[0].has_alternatives
+
+
+def test_public_today_heading_uses_numeric_date_and_checks_reference_day():
+    html = page(
+        "<h2>02.11.2026</h2><span>Сегодня</span>"
+        + card("305", "История России", "Лекционные занятия", "Иванов")
+    )
+    assert observed_public_days(html, today=MON) == (MON,)
+    assert len(extract_public_schedule(html, CODE, MON, SUN, today=MON).lessons) == 1
+    with pytest.raises(SourceAccessError, match="invalid_source_day"):
+        observed_public_days(html, today=MON + timedelta(days=1))

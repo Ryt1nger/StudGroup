@@ -70,6 +70,44 @@ async def select_group_in_interface(page, code: str) -> str:
     return "group_controls_not_found"
 
 
+async def public_layout_diagnostic(page, code: str) -> dict:
+    """Bounded public DOM sample for adapting the parser; no account or cookie data."""
+    if urlparse(page.url).hostname != "my.ranepa.ru":
+        return {}
+    text = await page.locator("body").inner_text(timeout=5000)
+    if normalized(code) not in normalized(text):
+        return {"group_identity_visible": False}
+    return await page.evaluate(
+        """() => {
+            const nodes = [];
+            const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+            for (let node; (node = walker.nextNode());) {
+                const el = node.parentElement;
+                const text = node.textContent.trim().replace(/\\s+/g, ' ');
+                if (!el || !text || !el.getClientRects().length ||
+                    el.closest('script,style,noscript,svg,[hidden],[aria-hidden="true"]') ||
+                    getComputedStyle(el).visibility !== 'visible') continue;
+                const ancestry = [];
+                for (let p = el; p && ancestry.length < 5; p = p.parentElement) {
+                    ancestry.push(p.tagName + '.' + String(p.className).slice(0, 100));
+                }
+                nodes.push({text: text.slice(0, 180), ancestry});
+            }
+            const dates = nodes.filter(n => /\\b\\d{1,2}[.\\/-]\\d{1,2}[.\\/-]\\d{4}\\b/.test(n.text));
+            const clocks = nodes.map((n, i) => [n, i])
+                .filter(([n]) => /\\d{1,2}\\s*:\\s*\\d{2}\\s*[-–—]\\s*\\d{1,2}\\s*:\\s*\\d{2}/.test(n.text));
+            const anchor = nodes.findIndex(n => n.text.includes('Расписание:'));
+            const first = clocks.length ? clocks[0][1] : Math.max(0, anchor);
+            return {
+                date_nodes: dates.slice(0, 32),
+                clock_count: clocks.length,
+                header_sample: nodes.slice(Math.max(0, anchor), Math.max(0, anchor) + 10),
+                first_cards: nodes.slice(Math.max(0, first - 8), first + 34),
+            };
+        }"""
+    )
+
+
 async def inspect(
     mode: str, code: str, week_start: date, *, group_uuid: UUID | None = None
 ) -> dict:
@@ -89,12 +127,24 @@ async def inspect(
                         page, code, group_uuid, datetime.now(ZoneInfo("Europe/Moscow")).date()
                     )
                 except (SourceAccessError, PlaywrightError) as error:
+                    details = {}
+                    if isinstance(error, SourceAccessError) and str(error) in {
+                        "public_date_coverage_unverified",
+                        "public_card_coverage_unverified",
+                        "incomplete_source_lesson",
+                        "invalid_source_day",
+                    }:
+                        try:
+                            details = await public_layout_diagnostic(page, code)
+                        except PlaywrightError:
+                            details = {}
                     return {
                         "mode": mode,
                         "status": "blocked",
                         "diagnostic": str(error)
                         if isinstance(error, SourceAccessError)
                         else "browser_unavailable",
+                        "layout": details,
                     }
                 return {
                     "mode": mode,

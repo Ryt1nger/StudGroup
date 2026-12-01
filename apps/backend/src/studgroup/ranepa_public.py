@@ -22,7 +22,7 @@ from studgroup.ranepa_schedule import (
 
 DAY_RE = re.compile(
     r"^(\d{1,2}[/.-]\d{1,2}[/.-]\d{4})\s+"
-    r"(понедельник|вторник|среда|четверг|пятница|суббота|воскресенье)$"
+    r"(понедельник|вторник|среда|четверг|пятница|суббота|воскресенье|сегодня|завтра|вчера)$"
 )
 LESSON_TIME_RE = re.compile(r"^(\d{1,2})\s*:\s*(\d{2})\s*[-–—]\s*(\d{1,2})\s*:\s*(\d{2})$")
 LESSON_TYPES = {
@@ -35,7 +35,7 @@ SUBGROUP_RE = re.compile(r"^(?:подгруппа|группа|гр\.?)\s*№?\s
 ALTERNATIVES_RE = re.compile(r"^(?:\+\s*\d+\s*)?др\.?\s*занятия(?:\s*\(\d+\))?$")
 
 
-def _source_day(value: str, weekday: str) -> date:
+def _source_day(value: str, weekday: str, today: date | None = None) -> date:
     first, second, year = (int(part) for part in re.split(r"[/.-]", value))
     try:
         # Slash dates on the public timetable are month/day/year.
@@ -43,7 +43,11 @@ def _source_day(value: str, weekday: str) -> date:
     except ValueError:
         raise SourceAccessError("invalid_source_day") from None
     weekdays = ("понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье")
-    if day.weekday() != weekdays.index(weekday):
+    relative = {"сегодня": 0, "завтра": 1, "вчера": -1}
+    if weekday in relative:
+        if today is not None and day != today + timedelta(days=relative[weekday]):
+            raise SourceAccessError("invalid_source_day")
+    elif day.weekday() != weekdays.index(weekday):
         raise SourceAccessError("invalid_source_day")
     return day
 
@@ -66,7 +70,7 @@ def _calendar_chunks(values):
     return result
 
 
-def observed_public_days(html: str) -> tuple[date, ...]:
+def observed_public_days(html: str, *, today: date | None = None) -> tuple[date, ...]:
     """Dates actually present in source headings, never the requested window."""
     parser = _VisibleText()
     parser.feed(html)
@@ -74,7 +78,7 @@ def observed_public_days(html: str) -> tuple[date, ...]:
     for chunk in _calendar_chunks(parser.chunks):
         heading = DAY_RE.fullmatch(normalized(chunk))
         if heading:
-            days.add(_source_day(*heading.groups()))
+            days.add(_source_day(*heading.groups(), today=today))
     return tuple(sorted(days))
 
 
@@ -118,7 +122,12 @@ def public_group_slots(snapshot: WeekSnapshot) -> WeekSnapshot:
 
 
 def extract_public_schedule(
-    html: str, expected_group_code: str, week_start: date, week_end: date
+    html: str,
+    expected_group_code: str,
+    week_start: date,
+    week_end: date,
+    *,
+    today: date | None = None,
 ) -> WeekSnapshot:
     """Parse bounded cards; reject ambiguous partial cards rather than silently lose lessons."""
     code = group_code(expected_group_code)
@@ -136,7 +145,7 @@ def extract_public_schedule(
     for index, chunk in enumerate(chunks):
         heading = DAY_RE.fullmatch(normalized(chunk))
         if heading:
-            current_day = _source_day(*heading.groups())
+            current_day = _source_day(*heading.groups(), today=today)
             continue
         if current_day is None or not week_start <= current_day <= week_end:
             continue
@@ -223,7 +232,7 @@ def verified_public_weeks(html: str, code: str, today: date) -> tuple[WeekSnapsh
     This conservative candidate contract must be calibrated against the real DOM.
     A preview can be useful while not satisfying the authoritative contract.
     """
-    days = observed_public_days(html)
+    days = observed_public_days(html, today=today)
     if len(days) != 14:
         raise SourceAccessError("public_date_coverage_unverified")
     start = days[0]
@@ -233,7 +242,7 @@ def verified_public_weeks(html: str, code: str, today: date) -> tuple[WeekSnapsh
         or not start <= today <= days[-1]
     ):
         raise SourceAccessError("public_date_coverage_unverified")
-    raw = extract_public_schedule(html, code, start, days[-1])
+    raw = extract_public_schedule(html, code, start, days[-1], today=today)
     parser = _VisibleText()
     parser.feed(html)
     # A range-shaped visible card with no parsed subject must not disappear.
