@@ -1135,9 +1135,8 @@ async def _personal_with_group_fallback(db, group_id, user_id, start: date, end:
     ).all()
     public_rows, public_dates, _ = await verified_public_period_state(db, group_id, start, end)
     public_days = set(public_dates)
-    public_slots = {
-        _choice_slot(row, [split.subject_name for split in splits]) for row in public_rows
-    }
+    configured = [split.subject_name for split in splits]
+    public_slots = {_choice_slot(row, configured) for row in public_rows}
     candidates = {}
     for source in peers:
         if source.week_start in own_weeks or source.user_id not in member_by_user:
@@ -1151,9 +1150,10 @@ async def _personal_with_group_fallback(db, group_id, user_id, start: date, end:
                 continue
             if not start <= date.fromisoformat(lesson["day"]) <= end:
                 continue
-            if lesson["day"] in public_days and _choice_slot(
-                lesson, [item.subject_name for item in splits]
-            ) not in public_slots:
+            if (
+                lesson["day"] in public_days
+                and _choice_slot(lesson, configured) not in public_slots
+            ):
                 continue
             split = _split_for_ranepa_subject(splits, lesson["subject"])
             # A peer can establish the time of a split/choice lesson, not
@@ -1273,9 +1273,7 @@ def overlay_verified_public(personal, public_rows, covered_dates):
         return True
 
     result = [
-        {**row, "schedule_source": "lk_preliminary"}
-        for row in own_rows
-        if retain_preliminary(row)
+        {**row, "schedule_source": "lk_preliminary"} for row in own_rows if retain_preliminary(row)
     ]
 
     for row in public_rows:

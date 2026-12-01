@@ -959,11 +959,14 @@ def test_public_covered_lk_only_observation_is_not_shared(tmp_path):
                 await materialize_verified_facts(db, group_id, users[0], WEEK)
                 own = await personal_with_group_fallback(db, group_id, users[0], WEEK, WEEK)
                 assert {row["subject"] for row in own["lessons"]} == {common.subject, extra.subject}
-                assert next(
-                    row["schedule_source"]
-                    for row in own["lessons"]
-                    if row["subject"] == extra.subject
-                ) == "lk_preliminary"
+                assert (
+                    next(
+                        row["schedule_source"]
+                        for row in own["lessons"]
+                        if row["subject"] == extra.subject
+                    )
+                    == "lk_preliminary"
+                )
                 target = await db.get(RanepaPersonalSnapshot, (group_id, users[1], WEEK))
                 assert extra.subject not in target.rows_json
                 assert common.subject in target.rows_json

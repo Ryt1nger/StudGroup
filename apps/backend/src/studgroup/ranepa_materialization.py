@@ -153,7 +153,9 @@ async def materialize_verified_facts(db, group_id, source_user_id, week_start, *
     now_dt = checked_at or datetime.now(UTC)
     now = now_dt.isoformat()
     source_at = source.checked_at.isoformat()
-    public_rows, public_dates = await verified_public_period(db, group_id, week_start, source.week_end)
+    public_rows, public_dates = await verified_public_period(
+        db, group_id, week_start, source.week_end
+    )
     public_days = set(public_dates)
     configured = [split.subject_name for split in splits]
     public_slots = {_choice_slot(row, configured) for row in public_rows}
