@@ -208,3 +208,15 @@ def test_public_complete_window_is_based_on_observed_dates_not_assumed_dates():
     assert snapshots[1].week_end == start + timedelta(days=13)
     with pytest.raises(SourceAccessError, match="public_date_coverage_unverified"):
         verified_public_weeks(page("".join(days[:-1])), CODE, start)
+
+
+def test_public_date_heading_can_be_split_and_alternative_marker_is_retained():
+    html = page(
+        "<h2>02.11.2026</h2><span>Понедельник</span>"
+        + card("305", "История России", "Лекционные занятия", "Иванов")
+        + "<span>др. занятия</span>"
+    )
+    assert observed_public_days(html) == (MON,)
+    result = extract_public_schedule(html, CODE, MON, SUN)
+    assert len(result.lessons) == 1
+    assert result.lessons[0].has_alternatives

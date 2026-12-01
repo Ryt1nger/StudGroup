@@ -32,6 +32,7 @@ LESSON_TYPES = {
     "семинарские занятия",
 }
 SUBGROUP_RE = re.compile(r"^(?:подгруппа|группа|гр\.?)\s*№?\s*[1-6]$", re.IGNORECASE)
+ALTERNATIVES_RE = re.compile(r"^(?:\+\s*\d+\s*)?др\.?\s*занятия(?:\s*\(\d+\))?$")
 
 
 def _source_day(value: str, weekday: str) -> date:
@@ -47,12 +48,30 @@ def _source_day(value: str, weekday: str) -> date:
     return day
 
 
+def _calendar_chunks(values):
+    """Join a split numeric date/weekday heading, without joining lesson fields."""
+    chunks = [" ".join(value.split()) for value in values if value.strip()]
+    result = []
+    index = 0
+    while index < len(chunks):
+        chunk = chunks[index]
+        if index + 1 < len(chunks):
+            combined = f"{chunk} {chunks[index + 1]}"
+            if DAY_RE.fullmatch(normalized(combined)):
+                result.append(combined)
+                index += 2
+                continue
+        result.append(chunk)
+        index += 1
+    return result
+
+
 def observed_public_days(html: str) -> tuple[date, ...]:
     """Dates actually present in source headings, never the requested window."""
     parser = _VisibleText()
     parser.feed(html)
     days = set()
-    for chunk in parser.chunks:
+    for chunk in _calendar_chunks(parser.chunks):
         heading = DAY_RE.fullmatch(normalized(chunk))
         if heading:
             days.add(_source_day(*heading.groups()))
@@ -88,6 +107,7 @@ def public_group_slots(snapshot: WeekSnapshot) -> WeekSnapshot:
             subject=old.subject if old else row.subject,
             cancelled=row.cancelled and (old is None or old.cancelled),
             choice_generic=True,
+            has_alternatives=row.has_alternatives or bool(old and old.has_alternatives),
         )
     return WeekSnapshot(
         snapshot.group_code,
@@ -104,7 +124,7 @@ def extract_public_schedule(
     code = group_code(expected_group_code)
     parser = _VisibleText()
     parser.feed(html)
-    chunks = [" ".join(value.split()) for value in parser.chunks if value.strip()]
+    chunks = _calendar_chunks(parser.chunks)
     visible = normalized(" ".join(chunks))
     if any(marker in visible for marker in ("captcha", "капча", "recaptcha")):
         raise SourceAccessError("captcha_required")
@@ -138,6 +158,8 @@ def extract_public_schedule(
         if normalized(group_code(card_code)) != normalized(code):
             raise SourceAccessError("group_identity_not_confirmed")
         trailing = following[5:]
+        alternatives = any(ALTERNATIVES_RE.fullmatch(normalized(value)) for value in trailing)
+        trailing = [value for value in trailing if not ALTERNATIVES_RE.fullmatch(normalized(value))]
         if len(trailing) > 1 or (trailing and not SUBGROUP_RE.fullmatch(trailing[0])):
             raise SourceAccessError("incomplete_source_lesson")
         try:
@@ -152,6 +174,7 @@ def extract_public_schedule(
                 teacher=teacher,
                 lesson_type=kind,
                 subgroup_hint=trailing[0] if trailing else None,
+                has_alternatives=alternatives,
             )
         except (ValueError, TypeError):
             raise SourceAccessError("invalid_source_lesson") from None

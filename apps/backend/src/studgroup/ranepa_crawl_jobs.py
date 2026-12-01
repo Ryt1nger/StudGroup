@@ -120,7 +120,7 @@ async def enqueue_week(
             or not group.academic_group_code
         ):
             continue
-        # A student's six-hour cooldown spans group memberships and week boundaries.
+        # A student's 12-hour cooldown spans group memberships and week boundaries.
         # finished_at remains on a refreshed job until its next completion.
         last_completed_at = await db.scalar(
             select(func.max(RanepaCrawlJob.finished_at)).where(
@@ -328,7 +328,7 @@ async def claim_next(
 ):
     """Claim a due account, or one per user during the owner-approved rescan.
 
-    An explicit full rescan skips the usual six-hour filter for this claim only.
+    An explicit full rescan skips the usual 12-hour filter for this claim only.
     The latest finished_at remains persisted, so regular runs stay throttled.
     """
     if (group_id is None) != (user_id is None):
@@ -402,7 +402,7 @@ async def claim_next(
         stale.claimed_at = None
     # Filter not-yet-due accounts IN the DB query, not after claiming the
     # first row; one cooling down must never block another eligible account.
-    # A second membership or next week's job cannot bypass the six-hour clock.
+    # A second membership or next week's job cannot bypass the 12-hour clock.
     completed = aliased(RanepaCrawlJob)
     locked = aliased(RanepaCrawlJob)
     recovered = aliased(RanepaCrawlJob)

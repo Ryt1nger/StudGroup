@@ -105,6 +105,7 @@ def encode_rows(snapshot: WeekSnapshot) -> str:
                 "upstream_id": item.upstream_id,
                 "cancelled": item.cancelled,
                 **({"choice_generic": True} if item.choice_generic else {}),
+                **({"has_alternatives": True} if item.has_alternatives else {}),
             }
         )
     rows.sort(

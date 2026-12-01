@@ -22,7 +22,7 @@ from studgroup.ranepa_crawl_plan import CrawlCandidate
 @pytest.mark.parametrize(
     ("failure", "expected"),
     [
-        (None, timedelta(hours=6)),
+        (None, timedelta(hours=12)),
         ("parse_failed", timedelta(minutes=5)),
         ("source_unavailable", timedelta(minutes=30)),
         ("captcha", timedelta(hours=3)),
@@ -42,7 +42,7 @@ def test_backoff_is_reasoned_and_bounded(failure, expected):
 
 def test_retry_across_week_boundaries_and_manual_override(tmp_path):
     async def scenario():
-        engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/six-hour.db")
+        engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/twelve-hour.db")
         now = datetime(2026, 11, 16, 10, tzinfo=UTC)
         monday = date(2026, 11, 16)
         try:
@@ -74,12 +74,12 @@ def test_retry_across_week_boundaries_and_manual_override(tmp_path):
                 claim = await claim_next(db, now=now)
                 assert claim is not None
                 assert await finish(db, claim.id, group.id, user.id, now=now)
-                assert claim.next_attempt_at == now + timedelta(hours=6)
-                await enqueue_week(db, monday, [candidate], now=now + timedelta(hours=5))
+                assert claim.next_attempt_at == now + timedelta(hours=12)
+                await enqueue_week(db, monday, [candidate], now=now + timedelta(hours=11))
                 assert claim.state == "succeeded"
-                await enqueue_week(db, monday, [candidate], now=now + timedelta(hours=6))
+                await enqueue_week(db, monday, [candidate], now=now + timedelta(hours=12))
                 assert claim.state == "queued"
-                again = await claim_next(db, now=now + timedelta(hours=6))
+                again = await claim_next(db, now=now + timedelta(hours=12))
                 assert again.id == claim.id
                 assert await finish(
                     db,
@@ -87,17 +87,17 @@ def test_retry_across_week_boundaries_and_manual_override(tmp_path):
                     group.id,
                     user.id,
                     failure_code="parse_failed",
-                    now=now + timedelta(hours=6),
+                    now=now + timedelta(hours=12),
                 )
                 assert claim.retry_reason == "parse_failed"
-                assert claim.next_attempt_at == now + timedelta(hours=6, minutes=10)
+                assert claim.next_attempt_at == now + timedelta(hours=12, minutes=10)
                 await db.commit()
             async with AsyncSession(engine, expire_on_commit=False) as db:
-                assert await claim_next(db, now=now + timedelta(hours=6, minutes=9)) is None
+                assert await claim_next(db, now=now + timedelta(hours=12, minutes=9)) is None
                 await enqueue_week(
-                    db, monday, [candidate], now=now + timedelta(hours=6, minutes=10)
+                    db, monday, [candidate], now=now + timedelta(hours=12, minutes=10)
                 )
-                due = await claim_next(db, now=now + timedelta(hours=6, minutes=10))
+                due = await claim_next(db, now=now + timedelta(hours=12, minutes=10))
                 assert due is not None
                 assert await finish(
                     db,
@@ -105,7 +105,7 @@ def test_retry_across_week_boundaries_and_manual_override(tmp_path):
                     group.id,
                     user.id,
                     failure_code="login_failed",
-                    now=now + timedelta(hours=6, minutes=10),
+                    now=now + timedelta(hours=12, minutes=10),
                 )
                 assert due.retry_reason == "credentials_required"
                 assert due.next_attempt_at is None

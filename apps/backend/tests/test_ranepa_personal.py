@@ -1257,3 +1257,37 @@ def test_choice_memory_keeps_verified_stream_until_new_confirmed_choice():
     changed = update_choice_memory(memory, snapshot("Волейбол"), [], checked + timedelta(hours=12))
     assert next(iter(changed.values()))["stream_label"] == "Волейбол"
     assert update_choice_memory(changed, snapshot("Футбол"), [], checked) == changed
+
+
+def test_public_alternative_slot_resolves_only_unique_own_lk_discipline():
+    from studgroup.ranepa_personal import overlay_verified_public
+
+    base = {
+        "day": "2026-12-01",
+        "starts": "09:00:00",
+        "ends": "10:20:00",
+        "subject": "История России",
+        "teacher": "Иванов",
+        "room": "305",
+        "has_alternatives": True,
+    }
+    own = {
+        **base,
+        "subject": "Культура личности и общества",
+        "teacher": "Дёмина",
+        "room": "306",
+        "personal_verified": True,
+    }
+    personal = {
+        "start": date(2026, 12, 1),
+        "end": date(2026, 12, 1),
+        "lessons": [own],
+    }
+    result = overlay_verified_public(personal, [base], [base["day"]])
+    assert len(result["lessons"]) == 1
+    assert result["lessons"][0]["subject"] == own["subject"]
+    assert result["lessons"][0]["room"] == "306"
+    personal["lessons"] = [{**own, "personal_verified": False}]
+    result = overlay_verified_public(personal, [base], [base["day"]])
+    assert result["lessons"][0]["subject"] == base["subject"]
+    assert result["lessons"][0]["room"] == "305"
