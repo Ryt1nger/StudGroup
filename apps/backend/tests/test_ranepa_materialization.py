@@ -505,20 +505,23 @@ def test_complete_empty_week_clears_peer_rows_but_partial_does_not(tmp_path):
                 (ExternalLesson(WEEK, time(9), time(10, 20), "Общий предмет"),),
             )
             async with AsyncSession(engine) as db:
-                await remember_personal(
-                    db,
-                    group_id,
-                    users[0],
-                    partial,
-                    group_identity_verified=False,
-                    source_complete=False,
-                    checked_at=CHECKED + timedelta(minutes=1),
+                assert (
+                    await remember_personal(
+                        db,
+                        group_id,
+                        users[0],
+                        partial,
+                        group_identity_verified=False,
+                        source_complete=False,
+                        checked_at=CHECKED + timedelta(minutes=1),
+                    )
+                    == "ignored"
                 )
                 await db.commit()
             async with AsyncSession(engine) as db:
-                with pytest.raises(ValueError, match="source_identity_unverified"):
-                    await materialize_verified_facts(db, group_id, users[0], WEEK)
-                await db.rollback()
+                preserved = await db.get(RanepaPersonalSnapshot, (group_id, users[0], WEEK))
+                assert preserved.identity_verified and preserved.source_complete
+                assert len(json.loads(preserved.rows_json)) == 2
                 peer = await personal_period(db, group_id, users[1], WEEK, WEEK + timedelta(days=6))
                 assert len(peer["lessons"]) == 2
             async with AsyncSession(engine) as db:

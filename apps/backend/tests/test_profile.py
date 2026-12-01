@@ -2,7 +2,7 @@
 
 import asyncio
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 
 import pytest
 from cryptography.fernet import Fernet
@@ -12,7 +12,15 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from studgroup.main import create_app
-from studgroup.models import Group, Membership, RanepaCrawlJob, User, UserProfile, WebSession
+from studgroup.models import (
+    Group,
+    Membership,
+    RanepaCrawlJob,
+    RanepaPersonalSnapshot,
+    User,
+    UserProfile,
+    WebSession,
+)
 from studgroup.profile import UpdateProfile
 from studgroup.security import token_hash
 
@@ -653,3 +661,88 @@ def test_password_resubmission_releases_login_block_once(client, monkeypatch):
     assert client.patch("/v1/profile", json=body, headers=HEADERS).status_code == 200
     asyncio.run(fail_login())
     asyncio.run(assert_blocked())
+
+
+@pytest.mark.parametrize("operation", ["replace", "clear", "revoke"])
+def test_account_lifecycle_invalidates_private_schedule_and_fences_old_crawl(
+    client, monkeypatch, operation
+):
+    from studgroup.ranepa_personal import assert_account_epoch, remember_personal
+    from studgroup.ranepa_schedule import ExternalLesson, WeekSnapshot
+
+    accept_study_credentials(client)
+    records = {}
+
+    class FakeStore:
+        async def get(self, key):
+            return records.get(key)
+
+        async def put(self, key, login, ciphertext, version):
+            records[key] = (login, ciphertext, version)
+
+        async def delete(self, key):
+            records.pop(key, None)
+
+    store = FakeStore()
+    monkeypatch.setattr("studgroup.profile.configured_store", lambda _: store)
+    monkeypatch.setattr("studgroup.legal.configured_store", lambda _: store)
+    saved = client.patch(
+        "/v1/profile",
+        json={"sdu_login": "old-account", "sdu_password": "synthetic-password"},
+        headers=HEADERS,
+    )
+    assert saved.status_code == 200
+    monday = date(2026, 11, 30)
+    snapshot = WeekSnapshot(
+        "TEST-CODE",
+        monday,
+        monday + timedelta(days=6),
+        (ExternalLesson(monday, time(9), time(10), "Личный предмет", personal_only=True),),
+    )
+
+    async def seed():
+        async with AsyncSession(client.app.state.engine, expire_on_commit=False) as db:
+            group = await db.scalar(select(Group).where(Group.telegram_chat_id == -1001))
+            group.academic_group_code = "TEST-CODE"
+            member = await db.scalar(select(Membership).where(Membership.group_id == group.id))
+            profile = await db.get(UserProfile, member.user_id)
+            await db.flush()
+            await remember_personal(
+                db,
+                group.id,
+                member.user_id,
+                snapshot,
+                group_identity_verified=True,
+                source_complete=True,
+            )
+            member.ranepa_choice_memory = '{"old": "choice"}'
+            identity = (profile.sdu_credential_id, profile.sdu_account_epoch)
+            await assert_account_epoch(db, member.user_id, identity)
+            await db.commit()
+            return group.id, member.user_id, identity
+
+    group_id, user_id, identity = asyncio.run(seed())
+    if operation == "revoke":
+        changed = client.delete("/v1/legal/consents/sdo", headers=HEADERS)
+    else:
+        body = (
+            {"sdu_login": "new-account", "sdu_password": "new-synthetic-password"}
+            if operation == "replace"
+            else {"clear_sdu_password": True}
+        )
+        changed = client.patch("/v1/profile", json=body, headers=HEADERS)
+    assert changed.status_code == 200, changed.text
+
+    async def check():
+        async with AsyncSession(client.app.state.engine) as db:
+            assert await db.get(RanepaPersonalSnapshot, (group_id, user_id, monday)) is None
+            member = await db.scalar(
+                select(Membership).where(
+                    Membership.group_id == group_id, Membership.user_id == user_id
+                )
+            )
+            assert member.ranepa_choice_memory is None
+            with pytest.raises(ValueError, match="account_identity_changed"):
+                await assert_account_epoch(db, user_id, identity)
+
+    asyncio.run(check())
