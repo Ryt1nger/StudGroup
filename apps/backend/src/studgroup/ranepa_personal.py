@@ -36,7 +36,7 @@ from studgroup.ranepa_schedule import (
     is_choice_subject,
     normalized,
 )
-from studgroup.ranepa_storage import encode_rows, verified_public_period
+from studgroup.ranepa_storage import encode_rows, verified_public_period_state
 from studgroup.subject_identity import match_key, subject_uuid
 
 # RANEPA uses broader official labels than the subgroup setup shown to students. Keep these
@@ -1064,8 +1064,16 @@ async def personal_period(db, group_id, user_id, start: date, end: date):
 async def personal_with_group_fallback(db, group_id, user_id, start: date, end: date):
     """One read projection: authoritative public coverage, then LK for the rest."""
     personal = await _personal_with_group_fallback(db, group_id, user_id, start, end)
-    rows, covered = await verified_public_period(db, group_id, start, end)
-    return overlay_verified_public(personal, rows, covered)
+    rows, covered, checked_at = await verified_public_period_state(db, group_id, start, end)
+    result = overlay_verified_public(personal, rows, covered)
+    if checked_at is not None:
+        checks = [checked_at, personal.get("last_success_at")]
+        result["last_success_at"] = max(
+            value if value.tzinfo else value.replace(tzinfo=UTC)
+            for value in checks
+            if value is not None
+        )
+    return result
 
 
 async def _personal_with_group_fallback(db, group_id, user_id, start: date, end: date):
@@ -1337,6 +1345,7 @@ def overlay_verified_public(personal, public_rows, covered_dates):
         "covered_dates": sorted(covered),
         "public_covered_dates": sorted(dates),
         "complete": len(covered) == (personal["end"] - personal["start"]).days + 1,
+        "schedule_complete": len(covered) == (personal["end"] - personal["start"]).days + 1,
     }
 
 

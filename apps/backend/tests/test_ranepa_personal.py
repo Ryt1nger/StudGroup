@@ -1312,3 +1312,43 @@ def test_cancelled_public_generic_slot_remains_visible_without_personal_details(
     assert len(result) == 1
     assert result[0]["cancelled"]
     assert result[0]["teacher"] is None and result[0]["room"] is None
+
+
+def test_public_only_calendar_updates_freshness_without_lk(client):
+    from studgroup.ranepa_storage import configure_source, remember_snapshot
+
+    checked = datetime(2026, 12, 1, 10, tzinfo=UTC)
+    monday = date(2026, 11, 30)
+    snapshot = WeekSnapshot(
+        CODE,
+        monday,
+        monday + timedelta(days=6),
+        (ExternalLesson(monday, time(9), time(10), "Публичная дисциплина"),),
+    )
+
+    async def seed():
+        async with AsyncSession(client.app.state.engine) as db:
+            group = await db.scalar(select(Group).where(Group.telegram_chat_id == -1001))
+            group.academic_group_code = CODE
+            upstream_uuid = uuid4()
+            source = await configure_source(db, group.id, CODE, upstream_uuid)
+            await remember_snapshot(
+                db,
+                group.id,
+                snapshot,
+                checked_at=checked,
+                source_complete=True,
+                expected_uuid=upstream_uuid,
+            )
+            source.sync_enabled = True
+            await db.commit()
+
+    asyncio.run(seed())
+    response = client.get("/v1/ranepa-schedule?start=2026-11-30&end=2026-12-06", headers=AUTH)
+    assert response.status_code == 200
+    body = response.json()
+    assert body["complete"] is True and body["schedule_complete"] is True
+    assert datetime.fromisoformat(body["last_success_at"]) == checked
+    assert body["account_connected"] is False
+    assert len(body["lessons"]) == 1
+    assert body["lessons"][0]["schedule_source"] == "public"

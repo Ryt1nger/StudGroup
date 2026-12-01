@@ -219,9 +219,15 @@ async def remember_snapshot(
 
 async def verified_public_period(db, group_id, start, end):
     """Return date coverage only from enabled and independently verified snapshots."""
+    rows, covered, _ = await verified_public_period_state(db, group_id, start, end)
+    return rows, covered
+
+
+async def verified_public_period_state(db, group_id, start, end):
+    """Read the public rows, dates and successful check time from one query."""
     source = await db.get(GroupScheduleSource, group_id)
     if source is None or not source.sync_enabled or not source.upstream_group_uuid:
-        return [], []
+        return [], [], None
     snapshots = (
         await db.scalars(
             select(GroupScheduleSnapshot).where(
@@ -245,7 +251,8 @@ async def verified_public_period(db, group_id, start, end):
             if snapshot.week_start.isoformat() <= row["day"] <= snapshot.week_end.isoformat()
             and start.isoformat() <= row["day"] <= end.isoformat()
         )
-    return rows, sorted(covered)
+    checked_at = max((snapshot.checked_at for snapshot in snapshots), default=None)
+    return rows, sorted(covered), checked_at
 
 
 async def claim_public_group(db, now=None):

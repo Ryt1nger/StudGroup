@@ -36,12 +36,13 @@ async def my_ranepa_schedule(
         {
             key: value
             for key, value in row.items()
-            if key not in {"personal_verified", "choice_generic", "choice_slot"}
+            if key not in {"personal_verified", "choice_generic", "choice_slot", "personal_only"}
         }
         for row in personal_student_rows(response)
     ]
     response.pop("choice_subjects", None)
     response.pop("choice_memory", None)
+    response.pop("public_covered_dates", None)
     profile = await db.get(UserProfile, user.id)
     response["account_connected"] = bool(
         profile and profile.sdu_credential_id and group.academic_group_code
