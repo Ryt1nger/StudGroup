@@ -262,6 +262,15 @@ def verified_public_weeks(html: str, code: str, today: date) -> tuple[WeekSnapsh
     )
 
 
+def visible_group_identity(text: str, code: str) -> bool:
+    """Check the rendered schedule title, not a prefilled search input."""
+    value = normalized(re.sub(r"[‐‑‒–—−]", "-", text))
+    expected = normalized(group_code(code))
+    return bool(
+        re.search(r"расписание\s*:\s*" + re.escape(expected) + r"(?![\w-])", value)
+    )
+
+
 async def read_public_browser(page, code: str, group_uuid: UUID, today: date):
     """Read the rendered public page without clicking alternative lesson variants."""
     response = await page.goto(
@@ -275,13 +284,20 @@ async def read_public_browser(page, code: str, group_uuid: UUID, today: date):
         url.scheme != "https"
         or url.hostname != "my.ranepa.ru"
         or params.get("by") != ["agroup"]
+        or params.get("type") != ["schedule"]
         or params.get("f") != [str(group_uuid)]
     ):
         raise SourceAccessError("group_identity_not_confirmed")
-    await page.wait_for_timeout(1500)
-    body = normalized(await page.locator("body").inner_text())
-    if any(marker in body for marker in ("captcha", "капча", "проверка, что вы не робот")):
-        raise SourceAccessError("captcha_required")
+    for _ in range(12):
+        text = await page.locator("body").inner_text(timeout=5000)
+        body = normalized(text)
+        if any(marker in body for marker in ("captcha", "капча", "проверка, что вы не робот")):
+            raise SourceAccessError("captcha_required")
+        if visible_group_identity(text, code):
+            break
+        await page.wait_for_timeout(1000)
+    else:
+        raise SourceAccessError("group_identity_not_confirmed")
     await scroll_public_page(page)
     # Rendered text nodes preserve field boundaries while ignoring hidden
     # alternate cards, scripts and templates. Offscreen visible DOM is retained.

@@ -12,6 +12,7 @@ from studgroup.ranepa_public import (
     public_group_slots,
     scroll_public_page,
     verified_public_weeks,
+    visible_group_identity,
 )
 
 MON = date(2026, 11, 2)
@@ -231,3 +232,10 @@ def test_public_today_heading_uses_numeric_date_and_checks_reference_day():
     assert len(extract_public_schedule(html, CODE, MON, SUN, today=MON).lessons) == 1
     with pytest.raises(SourceAccessError, match="invalid_source_day"):
         observed_public_days(html, today=MON + timedelta(days=1))
+
+
+def test_public_identity_must_be_in_exact_rendered_title():
+    assert visible_group_identity(f"Расписание: {CODE} / ФИТАД (02.11.2026)", CODE)
+    assert visible_group_identity(f"Расписание:\n{CODE.replace('-', '‑')} / ФИТАД", CODE)
+    assert not visible_group_identity(f"Академ. группы {CODE}", CODE)
+    assert not visible_group_identity(f"Расписание: {CODE}0 / ФИТАД", CODE)

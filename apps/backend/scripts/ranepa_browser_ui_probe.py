@@ -24,6 +24,7 @@ from studgroup.ranepa_public import (
     public_group_slots,
     read_public_browser,
     scroll_public_page,
+    visible_group_identity,
 )
 from studgroup.ranepa_schedule import group_code, normalized
 from studgroup.ranepa_ui import page_status, source_diagnostics
@@ -75,8 +76,39 @@ async def public_layout_diagnostic(page, code: str) -> dict:
     if urlparse(page.url).hostname != "my.ranepa.ru":
         return {}
     text = await page.locator("body").inner_text(timeout=5000)
-    if normalized(code) not in normalized(text):
-        return {"group_identity_visible": False}
+    if not visible_group_identity(text, code):
+        # This is an unauthenticated public URL. Do not emit HTML, URLs,
+        # cookies or arbitrary error text; report only known page signals.
+        title = await page.title()
+        body = normalized(text)
+        return {
+            "group_identity_visible": False,
+            "title": title[:120],
+            "body_length": len(text),
+            "signals": [
+                marker
+                for marker in (
+                    "расписание",
+                    "академ. группы",
+                    "преподаватели",
+                    "смотреть расписание",
+                    "проверка",
+                    "доступ",
+                    "ожидайте",
+                    "подождите",
+                    "ошибка",
+                    "запрос",
+                    "access denied",
+                    "forbidden",
+                    "just a moment",
+                    "captcha",
+                    "security",
+                    "robot",
+                    "javascript",
+                )
+                if marker in body
+            ],
+        }
     return await page.evaluate(
         """() => {
             const nodes = [];
@@ -133,6 +165,7 @@ async def inspect(
                         "public_card_coverage_unverified",
                         "incomplete_source_lesson",
                         "invalid_source_day",
+                        "group_identity_not_confirmed",
                     }:
                         try:
                             details = await public_layout_diagnostic(page, code)
