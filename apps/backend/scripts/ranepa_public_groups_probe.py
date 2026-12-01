@@ -8,6 +8,7 @@ never writes university data.
 import argparse
 import asyncio
 import json
+from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
 from time import monotonic
@@ -98,11 +99,14 @@ async def _scan(browser, item: dict, today) -> dict:
         result["error"] = str(error)
         result["error_stage"] = stage
         result["captcha"] = str(error) == "captcha_required"
-    except (PlaywrightError, TimeoutError):
+    except (PlaywrightError, TimeoutError) as error:
         result["error"] = "browser_unavailable"
         result["error_stage"] = stage
+        result["browser_error_type"] = type(error).__name__
+        result["browser_error_detail"] = " ".join(str(error).split())[:300]
     finally:
-        await context.close()
+        with suppress(PlaywrightError, TimeoutError):
+            await asyncio.wait_for(context.close(), timeout=5)
     cpu_after = _cpu_usage_usec()
     result["scan_seconds"] = round(monotonic() - started, 3)
     if cpu_before is not None and cpu_after is not None:
@@ -116,10 +120,21 @@ async def _scan(browser, item: dict, today) -> dict:
 async def run(groups: list[dict], pause_seconds: float) -> dict:
     started = monotonic()
     results = []
+    verified_codes = {}
     async with async_playwright() as playwright:
-        browser = await playwright.chromium.launch(headless=True)
-        try:
-            for index, item in enumerate(groups):
+        for index, item in enumerate(groups):
+            code = group_code(str(item.get("academic_group_code") or ""))
+            if code in verified_codes:
+                result = {
+                    **verified_codes[code],
+                    "name": str(item.get("name") or "").strip(),
+                    "stored_uuid": str(item.get("stored_uuid") or "").strip() or None,
+                    "reused_academic_code": True,
+                    "scan_seconds": 0,
+                    "cpu_seconds": 0,
+                }
+            else:
+                browser = await playwright.chromium.launch(headless=True)
                 try:
                     result = await asyncio.wait_for(
                         _scan(
@@ -132,7 +147,7 @@ async def run(groups: list[dict], pause_seconds: float) -> dict:
                 except TimeoutError:
                     result = {
                         "name": str(item.get("name") or "").strip(),
-                        "academic_group_code": str(item.get("academic_group_code") or "").strip(),
+                        "academic_group_code": code,
                         "status": "failed",
                         "captcha": False,
                         "error": "group_timeout",
@@ -141,18 +156,21 @@ async def run(groups: list[dict], pause_seconds: float) -> dict:
                 except Exception:  # noqa: BLE001 -- one bad group must not stop the canary
                     result = {
                         "name": str(item.get("name") or "").strip(),
-                        "academic_group_code": str(item.get("academic_group_code") or "").strip(),
+                        "academic_group_code": code,
                         "status": "failed",
                         "captcha": False,
                         "error": "internal_probe_error",
                         "scan_seconds": 0,
                     }
-                results.append(result)
-                print(json.dumps({"type": "group", **result}, ensure_ascii=False), flush=True)
-                if index + 1 < len(groups):
-                    await asyncio.sleep(pause_seconds)
-        finally:
-            await browser.close()
+                finally:
+                    with suppress(PlaywrightError, TimeoutError):
+                        await asyncio.wait_for(browser.close(), timeout=5)
+                if result["status"] == "verified_public":
+                    verified_codes[code] = result.copy()
+            results.append(result)
+            print(json.dumps({"type": "group", **result}, ensure_ascii=False), flush=True)
+            if index + 1 < len(groups):
+                await asyncio.sleep(pause_seconds)
     peak = _number("/sys/fs/cgroup/memory.peak")
     summary = {
         "type": "summary",

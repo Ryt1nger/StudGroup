@@ -506,7 +506,11 @@ async def discover_public_group(page, code: str) -> UUID:
             await matches[0].click(timeout=3000)
             submit = page.get_by_role("button", name="Смотреть расписание")
             if await submit.is_visible():
-                await submit.click(timeout=3000)
+                # The live control is continuously repositioned while the
+                # autocomplete closes. It is already visible and the exact
+                # academic code has been selected, so waiting for Playwright's
+                # extra "stable" state creates intermittent false timeouts.
+                await submit.click(timeout=3000, force=True)
             for _ in range(20):
                 url = urlsplit(page.url)
                 params = parse_qs(url.query)
