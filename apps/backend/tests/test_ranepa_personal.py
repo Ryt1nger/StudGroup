@@ -1386,7 +1386,9 @@ def test_owner_public_mode_enables_calendar_and_rolls_back_without_deleting_snap
     assert client.post("/v1/admin/processes/ranepa_public/enable", headers=AUTH).status_code == 202
     response = client.get(url, headers=AUTH)
     assert response.status_code == 200
-    lesson = next(row for row in response.json()["lessons"] if row["subject"] == "Публичная дисциплина")
+    lesson = next(
+        row for row in response.json()["lessons"] if row["subject"] == "Публичная дисциплина"
+    )
     assert client.get(f"/v1/lessons/{lesson['id']}/subject", headers=AUTH).status_code == 200
     assert client.post("/v1/admin/processes/ranepa_public/disable", headers=AUTH).status_code == 202
     assert all(

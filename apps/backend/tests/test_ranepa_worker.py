@@ -1087,9 +1087,7 @@ def test_worker_persists_verified_schedule_without_mocking_writer(tmp_path, monk
                     "not_checked" if state == "lms_disabled" else state
                 )
                 if state == "lms_disabled":
-                    snapshots = (
-                        await db.scalars(select(RanepaPersonalSnapshot))
-                    ).all()
+                    snapshots = (await db.scalars(select(RanepaPersonalSnapshot))).all()
                     assert len(snapshots) == 6
         finally:
             await engine.dispose()
