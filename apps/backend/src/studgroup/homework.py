@@ -28,7 +28,6 @@ from studgroup.models import (
     CanonicalProjectionLink,
     Group,
     Homework,
-    Membership,
     MessageAttachment,
     PersonalCompletion,
     RawMessage,
