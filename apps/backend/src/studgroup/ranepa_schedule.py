@@ -18,6 +18,17 @@ def normalized(value: str | None) -> str:
     return " ".join(value.casefold().replace("ё", "е").split())
 
 
+def is_choice_subject(subject):
+    """Recognise official elective/optional subject labels without admin setup."""
+    name = normalized(subject)
+    return bool(
+        re.search(
+            r"\bэлектив\w*|\bфакультатив\w*|\b(?:дисциплин\w*|предмет\w*|курс\w*)\s+по\s+выбору\b",
+            name,
+        )
+    )
+
+
 def has_unverified_subgroup_hint(value: str | None) -> bool:
     """Conservatively reject subgroup signals until the subject's split is configured."""
     hint = normalized(value)
@@ -55,6 +66,9 @@ class ExternalLesson:
     subgroup_hint: str | None = None
     upstream_id: str | None = None
     cancelled: bool = False
+    choice_generic: bool = False
+    has_alternatives: bool = False
+    personal_only: bool = False
 
     def __post_init__(self):
         if self.ends <= self.starts:
@@ -90,6 +104,9 @@ class ExternalLesson:
             normalized(self.lesson_type),
             normalized(self.subgroup_hint),
             self.cancelled,
+            self.choice_generic,
+            self.has_alternatives,
+            self.personal_only,
         )
 
 

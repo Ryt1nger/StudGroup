@@ -389,7 +389,7 @@ def test_group_fallback_never_gives_another_subgroups_lesson(tmp_path):
                 )
                 assert result["fallback_used"] is True and result["complete"] is False
                 assert {(row["subject"], row["teacher"]) for row in result["lessons"]} == {
-                    ("Иностранный язык", "Teacher A"),
+                    ("Иностранный язык", None),
                     ("История России", "Common"),
                 }
                 assert all(row["online_url"] is None for row in result["lessons"])
@@ -501,8 +501,8 @@ def test_one_verified_peer_shares_common_lessons_but_respects_dynamic_subject_su
                 await db.commit()
                 expectations = (
                     (users[1], {"Лабораторный практикум", "Общий предмет"}),
-                    (users[2], {"Общий предмет"}),
-                    (users[3], {"Общий предмет"}),
+                    (users[2], {"Лабораторный практикум", "Общий предмет"}),
+                    (users[3], {"Лабораторный практикум", "Общий предмет"}),
                 )
                 for target, subjects in expectations:
                     result = await personal_with_group_fallback(
@@ -1050,3 +1050,405 @@ def test_last_confirmed_moodle_meeting_survives_missing_course_link_listing():
     }
     confirmed = {_sdo_cache_key(row): {"online_url": url, "link_course_url": course}}
     assert _display_link_from_candidates(row, {}, confirmed) == url
+
+
+@pytest.mark.parametrize(
+    "subject, configured",
+    [
+        ("Элективные дисциплины по физической культуре и спорту", []),
+        ("Лабораторный практикум", ["Лабораторный практикум"]),
+        ("Дисциплина по выбору", []),
+    ],
+)
+@pytest.mark.parametrize("connected", [True, False])
+def test_choice_schedule_one_card_only_from_own_verified_lk(subject, configured, connected):
+    group = SimpleNamespace(timezone="Europe/Moscow", first_week_anchor=None)
+
+    def row(teacher, room, verified=False):
+        return {
+            "day": "2026-12-01",
+            "starts": "10:40:00",
+            "ends": "12:00:00",
+            "subject": subject,
+            "teacher": teacher,
+            "room": room,
+            "stream_label": teacher,
+            "online_url": None,
+            "course_url": None,
+            "personal_verified": verified,
+            "source_scope": None if verified else "common",
+        }
+
+    personal = {
+        "start": date(2026, 11, 30),
+        "end": date(2026, 12, 6),
+        "complete": True,
+        "choice_subjects": configured,
+        "lessons": [
+            row("Футбол", "Стадион", connected),
+            row("Плавание", "Бассейн"),
+            row("Волейбол", "Зал"),
+        ],
+    }
+    published = {
+        "week_state": "ready",
+        "selected_week": None,
+        "lessons": [
+            {
+                "id": "editor:choice",
+                "subject": subject,
+                "teacher": "Чужой преподаватель",
+                "location": "Чужая аудитория",
+                "starts_at": "2026-12-01T10:40:00+03:00",
+                "ends_at": "2026-12-01T12:00:00+03:00",
+                "status": "scheduled",
+                "online_url": None,
+            }
+        ],
+    }
+    for result in (
+        schedule_projection(personal, group),
+        schedule_with_group_fallback(personal, published, group),
+    ):
+        assert len(result["lessons"]) == 1
+        lesson = result["lessons"][0]
+        assert lesson["teacher"] == ("Футбол" if connected else None)
+        assert lesson["location"] == ("Стадион" if connected else None)
+        assert lesson["online_url"] is None
+        assert lesson["starts_at"].endswith("10:40:00+03:00")
+
+
+def test_physical_room_does_not_inherit_old_online_link():
+    group = SimpleNamespace(timezone="Europe/Moscow", first_week_anchor=None)
+    personal = {
+        "start": date(2026, 11, 30),
+        "end": date(2026, 12, 6),
+        "complete": True,
+        "lessons": [
+            {
+                "day": "2026-11-30",
+                "starts": "09:00:00",
+                "ends": "10:20:00",
+                "subject": "Культура личности и общества",
+                "teacher": "Иванов",
+                "room": "Зеленый зал",
+                "online_url": None,
+            }
+        ],
+    }
+    published = {
+        "week_state": "ready",
+        "selected_week": None,
+        "lessons": [
+            {
+                "id": "editor:1",
+                "subject": "Культура личности и общества",
+                "teacher": "Иванов",
+                "location": "Зеленый зал",
+                "starts_at": "2026-11-30T09:00:00+03:00",
+                "ends_at": "2026-11-30T10:20:00+03:00",
+                "status": "scheduled",
+                "online_url": "https://example.org/meeting",
+            }
+        ],
+    }
+    lesson = schedule_with_group_fallback(personal, published, group)["lessons"][0]
+    assert lesson["location"] == "Зеленый зал"
+    assert lesson["online_url"] is None
+
+
+def test_public_coverage_replaces_provisional_but_preserves_far_horizon():
+    from studgroup.ranepa_personal import overlay_verified_public
+
+    def row(day, starts, subject, **fields):
+        return {
+            "day": day,
+            "starts": starts,
+            "ends": "12:00:00",
+            "subject": subject,
+            "teacher": "Иванов",
+            "room": "305",
+            "online_url": None,
+            **fields,
+        }
+
+    personal = {
+        "start": date(2026, 12, 1),
+        "end": date(2026, 12, 31),
+        "lessons": [
+            row("2026-12-01", "09:00:00", "История"),
+            row("2026-12-01", "09:00:00", "Старая пара"),
+            row(
+                "2026-12-01",
+                "09:00:00",
+                "Личный предмет",
+                personal_verified=True,
+                personal_only=True,
+            ),
+            row("2026-12-21", "09:00:00", "История"),
+        ],
+    }
+    public = [row("2026-12-01", "10:40:00", "История", room="407")]
+    result = overlay_verified_public(personal, public, ["2026-12-01"])
+    assert {(r["day"], r["subject"], r["starts"]) for r in result["lessons"]} == {
+        ("2026-12-01", "История", "10:40:00"),
+        ("2026-12-01", "Личный предмет", "09:00:00"),
+        ("2026-12-21", "История", "09:00:00"),
+    }
+    assert not result["complete"]
+    fallback = overlay_verified_public(personal, [], [])
+    assert len(fallback["lessons"]) == len(personal["lessons"])
+    assert all(row["schedule_source"] == "lk_preliminary" for row in fallback["lessons"])
+
+
+def test_public_choice_uses_only_exact_verified_own_variant():
+    from studgroup.ranepa_personal import overlay_verified_public
+
+    common = {
+        "day": "2026-12-01",
+        "starts": "10:40:00",
+        "ends": "12:00:00",
+        "subject": "Элективные дисциплины",
+        "teacher": "Чужой",
+        "room": "Бассейн",
+    }
+    personal = {
+        "start": date(2026, 12, 1),
+        "end": date(2026, 12, 1),
+        "lessons": [
+            {**common, "personal_verified": False},
+            {**common, "teacher": "Свой", "room": "Зал", "personal_verified": True},
+        ],
+    }
+    result = overlay_verified_public(personal, [common], [common["day"]])
+    assert len(result["lessons"]) == 1
+    assert result["lessons"][0]["teacher"] == "Свой"
+    assert result["lessons"][0]["room"] == "Зал"
+    personal["lessons"].pop()
+    result = overlay_verified_public(personal, [common], [common["day"]])
+    assert result["lessons"][0]["teacher"] is None
+    assert result["lessons"][0]["room"] is None
+
+
+def test_choice_memory_keeps_verified_stream_until_new_confirmed_choice():
+    from studgroup.ranepa_personal import update_choice_memory
+
+    def snapshot(stream):
+        return WeekSnapshot(
+            CODE,
+            date(2026, 11, 30),
+            date(2026, 12, 6),
+            (
+                ExternalLesson(
+                    date(2026, 12, 1),
+                    time(10, 40),
+                    time(12),
+                    "Элективные дисциплины",
+                    teacher="Иванов",
+                    room="305",
+                    subgroup_hint=stream,
+                ),
+            ),
+        )
+
+    checked = datetime(2026, 11, 30, tzinfo=UTC)
+    memory = update_choice_memory({}, snapshot("Футбол"), [], checked)
+    assert next(iter(memory.values()))["stream_label"] == "Футбол"
+    unchanged = update_choice_memory(memory, snapshot(None), [], checked + timedelta(hours=12))
+    assert unchanged == memory
+    changed = update_choice_memory(memory, snapshot("Волейбол"), [], checked + timedelta(hours=12))
+    assert next(iter(changed.values()))["stream_label"] == "Волейбол"
+    assert update_choice_memory(changed, snapshot("Футбол"), [], checked) == changed
+
+
+def test_public_alternative_slot_never_substitutes_another_subject_on_time_alone():
+    from studgroup.ranepa_personal import overlay_verified_public
+
+    base = {
+        "day": "2026-12-01",
+        "starts": "09:00:00",
+        "ends": "10:20:00",
+        "subject": "История России",
+        "teacher": "Иванов",
+        "room": "305",
+        "has_alternatives": True,
+    }
+    own = {
+        **base,
+        "subject": "Культура личности и общества",
+        "teacher": "Дёмина",
+        "room": "306",
+        "personal_verified": True,
+    }
+    personal = {
+        "start": date(2026, 12, 1),
+        "end": date(2026, 12, 1),
+        "lessons": [own],
+    }
+    result = overlay_verified_public(personal, [base], [base["day"]])
+    assert len(result["lessons"]) == 1
+    assert result["lessons"][0]["subject"] == base["subject"]
+    assert result["lessons"][0]["room"] is None
+    personal["lessons"] = [{**own, "subject": base["subject"]}]
+    result = overlay_verified_public(personal, [base], [base["day"]])
+    assert result["lessons"][0]["subject"] == base["subject"]
+    assert result["lessons"][0]["room"] == "306"
+    personal["lessons"] = [{**own, "personal_verified": False}]
+    result = overlay_verified_public(personal, [base], [base["day"]])
+    assert result["lessons"][0]["room"] is None
+
+
+def test_cancelled_public_generic_slot_remains_visible_without_personal_details():
+    from studgroup.ranepa_personal import overlay_verified_public, personal_student_rows
+
+    row = {
+        "day": "2026-12-01",
+        "starts": "10:40:00",
+        "ends": "12:00:00",
+        "subject": "Элективные дисциплины",
+        "teacher": "Чужой",
+        "room": "Зал",
+        "cancelled": True,
+    }
+    personal = {"start": date(2026, 12, 1), "end": date(2026, 12, 1), "lessons": []}
+    result = personal_student_rows(overlay_verified_public(personal, [row], [row["day"]]))
+    assert len(result) == 1
+    assert result[0]["cancelled"]
+    assert result[0]["teacher"] is None and result[0]["room"] is None
+
+
+def test_public_only_calendar_updates_freshness_without_lk(client):
+    from studgroup.ranepa_storage import configure_source, remember_snapshot
+
+    checked = datetime(2026, 12, 1, 10, tzinfo=UTC)
+    monday = date(2026, 11, 30)
+    snapshot = WeekSnapshot(
+        CODE,
+        monday,
+        monday + timedelta(days=6),
+        (ExternalLesson(monday, time(9), time(10), "Публичная дисциплина"),),
+    )
+
+    async def seed():
+        async with AsyncSession(client.app.state.engine) as db:
+            group = await db.scalar(select(Group).where(Group.telegram_chat_id == -1001))
+            group.academic_group_code = CODE
+            upstream_uuid = uuid4()
+            source = await configure_source(db, group.id, CODE, upstream_uuid)
+            await remember_snapshot(
+                db,
+                group.id,
+                snapshot,
+                checked_at=checked,
+                source_complete=True,
+                expected_uuid=upstream_uuid,
+            )
+            source.sync_enabled = True
+            await db.commit()
+
+    asyncio.run(seed())
+    response = client.get("/v1/ranepa-schedule?start=2026-11-30&end=2026-12-06", headers=AUTH)
+    assert response.status_code == 200
+    body = response.json()
+    assert body["complete"] is True and body["schedule_complete"] is True
+    assert datetime.fromisoformat(body["last_success_at"]) == checked
+    assert body["account_connected"] is False
+    assert len(body["lessons"]) == 1
+    assert body["lessons"][0]["schedule_source"] == "public"
+
+
+def test_owner_public_mode_enables_calendar_and_rolls_back_without_deleting_snapshots(client):
+    from studgroup.ranepa_storage import configure_source, remember_snapshot, verified_public_period
+
+    settings = client.app.state.settings
+    settings.bot_admin_user_id = 1
+    settings.ranepa_schedule_view_enabled = False
+    monday = date(2026, 11, 30)
+    snapshot = WeekSnapshot(
+        CODE,
+        monday,
+        monday + timedelta(days=6),
+        (ExternalLesson(monday, time(9), time(10), "Публичная дисциплина"),),
+    )
+
+    async def seed():
+        async with AsyncSession(client.app.state.engine, expire_on_commit=False) as db:
+            group = await db.scalar(select(Group).where(Group.telegram_chat_id == -1001))
+            group.academic_group_code = CODE
+            upstream_uuid = uuid4()
+            source = await configure_source(db, group.id, CODE, upstream_uuid)
+            await remember_snapshot(
+                db, group.id, snapshot, source_complete=True, expected_uuid=upstream_uuid
+            )
+            source.sync_enabled = True
+            await db.commit()
+            return group.id
+
+    group_id = asyncio.run(seed())
+    url = "/v1/schedule?start=2026-11-30&end=2026-12-06"
+    assert client.post("/v1/admin/processes/ranepa_public/enable", headers=AUTH).status_code == 202
+    response = client.get(url, headers=AUTH)
+    assert response.status_code == 200
+    lesson = next(
+        row for row in response.json()["lessons"] if row["subject"] == "Публичная дисциплина"
+    )
+    assert client.get(f"/v1/lessons/{lesson['id']}/subject", headers=AUTH).status_code == 200
+    assert client.post("/v1/admin/processes/ranepa_public/disable", headers=AUTH).status_code == 202
+    assert all(
+        row["subject"] != "Публичная дисциплина"
+        for row in client.get(url, headers=AUTH).json()["lessons"]
+    )
+    assert settings.ranepa_schedule_view_enabled is False
+    assert client.post("/v1/admin/processes/ranepa_public/enable", headers=AUTH).status_code == 202
+
+    async def retained():
+        async with AsyncSession(client.app.state.engine) as db:
+            rows, covered = await verified_public_period(db, group_id, monday, snapshot.week_end)
+            assert len(rows) == 1 and len(covered) == 7
+
+    asyncio.run(retained())
+
+
+def test_public_overlay_retains_only_nonconflicting_complete_own_lk_observations():
+    from studgroup.ranepa_personal import overlay_verified_public
+
+    base = {
+        "day": "2026-12-01",
+        "starts": "10:40:00",
+        "ends": "12:00:00",
+        "subject": "История",
+        "teacher": "Иванов",
+        "room": "305",
+    }
+    own = {
+        **base,
+        "starts": "14:00:00",
+        "ends": "15:20:00",
+        "subject": "Дополнительная дисциплина",
+        "personal_verified": True,
+        "personal_complete": True,
+    }
+    personal = {
+        "start": date(2026, 12, 1),
+        "end": date(2026, 12, 1),
+        "lessons": [
+            own,
+            {**own, "subject": "История"},
+            {**own, "subject": "Чужая", "source_scope": "common"},
+            {**own, "subject": "Неполная", "personal_complete": False},
+            {**own, "subject": "Отмена", "cancelled": True},
+            {
+                **own,
+                "subject": "Конфликт",
+                "starts": "11:00:00",
+                "ends": "13:00:00",
+            },
+        ],
+    }
+    result = overlay_verified_public(personal, [base], [base["day"]])
+    rows = {row["subject"]: row for row in result["lessons"]}
+    assert set(rows) == {"История", "Дополнительная дисциплина"}
+    assert rows["Дополнительная дисциплина"]["schedule_source"] == "lk_preliminary"
+    assert not rows["Дополнительная дисциплина"].get("personal_only")
+    assert rows["История"]["schedule_source"] == "public"
+    assert not own.get("schedule_source")

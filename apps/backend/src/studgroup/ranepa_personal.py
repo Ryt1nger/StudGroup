@@ -2,20 +2,24 @@
 
 import json
 import logging
+import re
 from datetime import UTC, date, datetime, time, timedelta
 from hashlib import sha256
 from urllib.parse import parse_qsl, urlsplit
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import delete, or_, select, update
 
 from studgroup.models import (
     Group,
     GroupOfficialSubject,
     Membership,
     MemberSubgroup,
+    RanepaMaterializationReceipt,
     RanepaPersonalSnapshot,
     SubjectSplit,
+    UserProfile,
 )
 from studgroup.ranepa_link_states import LINK_STATES
 from studgroup.ranepa_lms import (
@@ -29,10 +33,10 @@ from studgroup.ranepa_lms import (
 from studgroup.ranepa_schedule import (
     WeekSnapshot,
     has_unverified_subgroup_hint,
+    is_choice_subject,
     normalized,
-    subgroup_choice_changed_since_check,
 )
-from studgroup.ranepa_storage import encode_rows
+from studgroup.ranepa_storage import encode_rows, verified_public_period_state
 from studgroup.subject_identity import match_key, subject_uuid
 
 # RANEPA uses broader official labels than the subgroup setup shown to students. Keep these
@@ -50,6 +54,196 @@ def _split_for_ranepa_subject(splits, subject):
     compatible = {lesson_key, *RANEPA_SPLIT_SUBJECT_ALIASES.get(lesson_key, set())}
     found = [split for split in splits if match_key(split.subject_name) in compatible]
     return found[0] if len(found) == 1 else None
+
+
+def explicit_choice_hint(value):
+    """An explicit subgroup/stream label, rather than a whole-group course code."""
+    return bool(
+        re.search(r"\bподгрупп\w*|\bпоток\s+[\w-]+", normalized(value))
+        and has_unverified_subgroup_hint(value)
+    )
+
+
+def _choice_name(subject, configured):
+    key = match_key(subject)
+    for name in configured:
+        candidate = match_key(name)
+        if key == candidate or candidate in RANEPA_SPLIT_SUBJECT_ALIASES.get(key, set()):
+            return candidate
+    return key
+
+
+def _choice_known(row, configured):
+    subject = row["subject"]
+    return (
+        is_choice_subject(subject)
+        or any(_choice_name(subject, configured) == match_key(name) for name in configured)
+        or bool(row.get("source_split_id") or row.get("subgroup_id") or row.get("choice_generic"))
+        or explicit_choice_hint(row.get("stream_label"))
+    )
+
+
+def _choice_slot(row, configured):
+    return (row["day"], row["starts"], row["ends"], _choice_name(row["subject"], configured))
+
+
+def _generic_choice(row):
+    """An occurrence is known, but its teacher, room and stream are not."""
+    return {
+        "day": row["day"],
+        "starts": row["starts"],
+        "ends": row["ends"],
+        "subject": row["subject"],
+        "teacher": None,
+        "room": None,
+        "lesson_type": None,
+        "stream_label": None,
+        "online_url": None,
+        "course_url": None,
+        "link_state": None,
+        "cancelled": False,
+        "choice_generic": True,
+    }
+
+
+def _choice_period(day):
+    """Conservative semester boundaries; do not reuse across academic terms."""
+    day = date.fromisoformat(day) if isinstance(day, str) else day
+    if day.month >= 9:
+        return f"{day.year}-fall"
+    if day.month == 1:
+        return f"{day.year - 1}-fall"
+    return f"{day.year}-spring"
+
+
+def update_choice_memory(memory, snapshot, configured, checked_at):
+    """Record only unambiguous streams from a complete, verified own LK read."""
+    records = dict(memory or {})
+    candidates = {}
+    for lesson in snapshot.indexed().values():
+        if lesson.cancelled or not normalized(lesson.subgroup_hint):
+            continue
+        row = {"subject": lesson.subject, "stream_label": lesson.subgroup_hint}
+        if not _choice_known(row, configured):
+            continue
+        if normalized(lesson.subgroup_hint) == normalized(snapshot.group_code):
+            continue
+        key = "|".join(
+            (
+                _choice_period(lesson.day),
+                _choice_name(lesson.subject, configured),
+                normalized(lesson.lesson_type),
+            )
+        )
+        candidates.setdefault(key, []).append(lesson)
+    for key, lessons in candidates.items():
+        streams = {normalized(row.subgroup_hint) for row in lessons}
+        old = records.get(key, {})
+        if len(streams) != 1 or old.get("checked_at", "") > checked_at.isoformat():
+            continue
+        latest = max(lessons, key=lambda row: (row.day, row.starts))
+        teachers = {normalized(row.teacher) for row in lessons}
+        records[key] = {
+            "stream_label": latest.subgroup_hint,
+            "teacher": latest.teacher if len(teachers) == 1 else None,
+            "checked_at": checked_at.isoformat(),
+        }
+    # Keep only current and observed academic periods; never grow unbounded.
+    period = _choice_period(checked_at.date())
+    allowed = {period, *(_choice_period(row.day) for row in snapshot.lessons)}
+    return {key: value for key, value in records.items() if key.split("|", 1)[0] in allowed}
+
+
+def _remembered_choice(personal, row):
+    memory = personal.get("choice_memory", {})
+    name = _choice_name(row["subject"], personal.get("choice_subjects", ()))
+    prefix = f"{_choice_period(row['day'])}|{name}|"
+    kind = normalized(row.get("lesson_type"))
+    candidates = [
+        value
+        for key, value in memory.items()
+        if key.startswith(prefix) and (not kind or key == prefix + kind)
+    ]
+    streams = {normalized(item.get("stream_label")) for item in candidates}
+    if len(streams) != 1 or not next(iter(streams)):
+        return None
+    latest = max(candidates, key=lambda item: item["checked_at"])
+    # Room is occurrence-specific. Only a matching source row can confirm it.
+    return {
+        "stream_label": latest["stream_label"],
+        "teacher": latest.get("teacher") if kind else None,
+        "personalization_source": "memory",
+    }
+
+
+def personal_student_rows(personal, additional=()):
+    """Choose one verified account-local variant, never a peer's private details."""
+    configured = personal.get("choice_subjects", ())
+    rows = list(personal["lessons"])
+    groups = {}
+    for row in [*rows, *additional]:
+        groups.setdefault(_choice_slot(row, configured), []).append(row)
+    choices = set()
+    for key, variants in groups.items():
+        streams = {
+            normalized(row.get("stream_label")) for row in variants if row.get("stream_label")
+        }
+        if any(_choice_known(row, configured) for row in variants) or len(streams) > 1:
+            choices.add(key)
+    result = [row for row in rows if _choice_slot(row, configured) not in choices]
+    for key in sorted(choices):
+        variants = [row for row in rows if _choice_slot(row, configured) == key]
+        if not variants:
+            continue
+        own = [
+            row
+            for row in variants
+            if row.get("personal_verified") and not row.get("choice_generic")
+        ]
+        distinct = {}
+        for row in own:
+            identity = tuple(
+                normalized(row.get(field)) for field in ("teacher", "room", "stream_label")
+            )
+            distinct.setdefault((identity, bool(row.get("cancelled"))), row)
+        if len(distinct) == 1:
+            selected = dict(next(iter(distinct.values())))
+            selected["choice_slot"] = True
+        else:
+            active = [row for row in variants if not row.get("cancelled")]
+            representative = active[0] if active else variants[0]
+            selected = _generic_choice(representative)
+            selected["cancelled"] = not active
+            if representative.get("schedule_source"):
+                selected["schedule_source"] = representative["schedule_source"]
+            # Ambiguous or cancelled data is not a reason to guess from memory.
+            remembered = (
+                _remembered_choice(personal, representative) if active and not own else None
+            )
+            if remembered:
+                selected.update(remembered)
+            selected["choice_slot"] = True
+        result.append(selected)
+    return sorted(result, key=lambda row: (row["day"], row["starts"], row["subject"]))
+
+
+def _physical_location(value):
+    name = normalized(value)
+    return bool(
+        name
+        and name
+        not in {
+            "сдо",
+            "онлайн",
+            "дистант",
+            "дистанционно",
+            "online",
+            "remote",
+            "не указана",
+            "не определена",
+            "-",
+        }
+    )
 
 
 def _safe_link(url: str) -> bool:
@@ -290,6 +484,44 @@ def _display_link_from_candidates(row, historical_by_course=None, confirmed_by_i
         return None
 
 
+async def reset_account_schedule(db, user_id, profile):
+    """Retire only this account's private cache on identity change/revocation.
+
+    Public schedules and other students' own snapshots remain untouched.
+    A new account must establish its own verification from scratch.
+    Caller holds the profile row lock and owns the transaction.
+    """
+    if profile is not None:
+        profile.sdu_account_epoch = uuid4()
+    await db.execute(
+        update(Membership).where(Membership.user_id == user_id).values(ranepa_choice_memory=None)
+    )
+    await db.execute(
+        delete(RanepaMaterializationReceipt).where(
+            or_(
+                RanepaMaterializationReceipt.source_user_id == user_id,
+                RanepaMaterializationReceipt.recipient_user_id == user_id,
+            )
+        )
+    )
+    await db.execute(
+        delete(RanepaPersonalSnapshot).where(RanepaPersonalSnapshot.user_id == user_id)
+    )
+
+
+async def assert_account_epoch(db, user_id, account_identity):
+    """Lock the profile before all production crawl writes; no secrets are passed."""
+    if account_identity is None:
+        return  # Isolated fixtures and offline imports.
+    profile = await db.get(UserProfile, user_id, with_for_update=True, populate_existing=True)
+    if (
+        profile is None
+        or not profile.sdu_credential_id
+        or (profile.sdu_credential_id, profile.sdu_account_epoch) != account_identity
+    ):
+        raise ValueError("account_identity_changed")
+
+
 async def remember_personal(
     db,
     group_id,
@@ -324,6 +556,20 @@ async def remember_personal(
     existing = await db.get(
         RanepaPersonalSnapshot, (group_id, user_id, snapshot.week_start), with_for_update=True
     )
+    if existing is not None and checked_at is not None:
+        previous_check = existing.checked_at
+        if previous_check.tzinfo is None:
+            previous_check = previous_check.replace(tzinfo=UTC)
+        current_check = checked_at if checked_at.tzinfo else checked_at.replace(tzinfo=UTC)
+        if previous_check > current_check:
+            return "ignored"
+    if (
+        existing is not None
+        and existing.source_complete
+        and not (group_identity_verified and source_complete)
+    ):
+        # Incomplete refresh cannot replace a last complete source version.
+        return "ignored"
     cached_links, course_candidates, subject_courses = await _verified_sdo_link_cache(
         db, group_id, user_id
     )
@@ -430,6 +676,26 @@ async def remember_personal(
     existing.identity_verified = bool(group_identity_verified)
     existing.source_complete = bool(group_identity_verified and source_complete)
     existing.source_digest = snapshot.digest() if existing.source_complete else None
+    profile = await db.get(UserProfile, user_id, with_for_update=True)
+    if (
+        group_identity_verified
+        and source_complete
+        and profile is not None
+        and (profile.sdu_credential_id or profile.sdu_password_encrypted)
+    ):
+        # Membership is the existing durable scope for one student in one group.
+        # Lock it before updating so concurrent verified weeks cannot lose a choice.
+        member = await db.scalar(
+            select(Membership).where(Membership.id == member.id).with_for_update()
+        )
+        configured = (
+            await db.scalars(
+                select(SubjectSplit.subject_name).where(SubjectSplit.group_id == group_id)
+            )
+        ).all()
+        memory = json.loads(member.ranepa_choice_memory or "{}")
+        updated = update_choice_memory(memory, snapshot, configured, existing.checked_at)
+        member.ranepa_choice_memory = json.dumps(updated, ensure_ascii=False, sort_keys=True)
     if group_identity_verified:
         names = {}
         for lesson in snapshot.indexed().values():
@@ -608,6 +874,11 @@ async def personal_period(db, group_id, user_id, start: date, end: date):
             .order_by(RanepaPersonalSnapshot.week_start)
         )
     ).all()
+    profile = await db.get(UserProfile, user_id)
+    connected = bool(profile and (profile.sdu_credential_id or profile.sdu_password_encrypted))
+    configured = (
+        await db.scalars(select(SubjectSplit.subject_name).where(SubjectSplit.group_id == group_id))
+    ).all()
     lessons = []
     covered = set()
     verified_covered = set()
@@ -620,7 +891,7 @@ async def personal_period(db, group_id, user_id, start: date, end: date):
         cursor = max(start, row.week_start)
         while cursor <= min(end, row.week_end):
             covered.add(cursor)
-            if row.identity_verified:
+            if row.identity_verified and row.source_complete:
                 verified_covered.add(cursor)
             cursor += timedelta(days=1)
         source_rows = json.loads(row.rows_json)
@@ -673,7 +944,9 @@ async def personal_period(db, group_id, user_id, start: date, end: date):
             {
                 "week_start": row.week_start,
                 "week_end": row.week_end,
-                "source_checked_at": row.checked_at if row.identity_verified else None,
+                "source_checked_at": (
+                    row.checked_at if row.identity_verified and row.source_complete else None
+                ),
                 "materialized_at": max(
                     (
                         datetime.fromisoformat(lesson["materialized_at"])
@@ -692,6 +965,13 @@ async def personal_period(db, group_id, user_id, start: date, end: date):
             }
         )
         for lesson in source_rows:
+            if lesson.get("personal_only") and (
+                not connected
+                or not row.identity_verified
+                or not row.source_complete
+                or lesson.get("source_scope") in {"common", "subgroup"}
+            ):
+                continue
             if start <= date.fromisoformat(lesson["day"]) <= end:
                 lessons.append(
                     {
@@ -705,6 +985,19 @@ async def personal_period(db, group_id, user_id, start: date, end: date):
                         "stream_label": lesson["subgroup_hint"],
                         "cancelled": bool(lesson.get("cancelled", False)),
                         "source_scope": lesson.get("source_scope"),
+                        "personal_verified": bool(
+                            connected
+                            and row.identity_verified
+                            and lesson.get("source_scope") not in {"common", "subgroup"}
+                        ),
+                        "choice_generic": bool(lesson.get("choice_generic")),
+                        "personal_complete": bool(
+                            connected
+                            and row.identity_verified
+                            and row.source_complete
+                            and lesson.get("source_scope") not in {"common", "subgroup"}
+                        ),
+                        **({"personal_only": True} if lesson.get("personal_only") else {}),
                         "source_split_id": lesson.get("source_split_id"),
                         "source_subgroup_id": lesson.get("source_subgroup_id"),
                         "online_url": lesson.get("online_url"),
@@ -732,12 +1025,13 @@ async def personal_period(db, group_id, user_id, start: date, end: date):
         current = {str(choice.split_id): str(choice.subgroup_id) for choice in chosen}
         lessons = [
             row
-            for row in lessons
             if row.get("source_scope") != "subgroup"
             or (
                 row.get("source_split_id")
                 and current.get(row["source_split_id"]) == row.get("source_subgroup_id")
             )
+            else _generic_choice(row)
+            for row in lessons
         ]
     lessons.sort(key=lambda row: (row["day"], row["starts"], row["subject"]))
     dates = (end - start).days + 1
@@ -750,7 +1044,9 @@ async def personal_period(db, group_id, user_id, start: date, end: date):
         # oldest_required_checked_at.
         "last_success_at": max((row.checked_at for row in snapshots), default=None),
         "oldest_required_checked_at": (
-            min(row.checked_at for row in snapshots if row.identity_verified)
+            min(
+                row.checked_at for row in snapshots if row.identity_verified and row.source_complete
+            )
             if len(verified_covered) == dates
             else None
         ),
@@ -764,10 +1060,29 @@ async def personal_period(db, group_id, user_id, start: date, end: date):
         "lessons": lessons,
         "covered_dates": sorted(day.isoformat() for day in covered),
         "fallback_used": False,
+        "choice_subjects": list(configured),
+        "choice_memory": json.loads(member.ranepa_choice_memory or "{}")
+        if connected and member is not None
+        else {},
     }
 
 
 async def personal_with_group_fallback(db, group_id, user_id, start: date, end: date):
+    """One read projection: authoritative public coverage, then LK for the rest."""
+    personal = await _personal_with_group_fallback(db, group_id, user_id, start, end)
+    rows, covered, checked_at = await verified_public_period_state(db, group_id, start, end)
+    result = overlay_verified_public(personal, rows, covered)
+    if checked_at is not None:
+        checks = [checked_at, personal.get("last_success_at")]
+        result["last_success_at"] = max(
+            value if value.tzinfo else value.replace(tzinfo=UTC)
+            for value in checks
+            if value is not None
+        )
+    return result
+
+
+async def _personal_with_group_fallback(db, group_id, user_id, start: date, end: date):
     """Fill missing weeks only from peers with confirmed compatible subgroups."""
     result = await personal_period(db, group_id, user_id, start, end)
     if result["complete"]:
@@ -792,11 +1107,8 @@ async def personal_with_group_fallback(db, group_id, user_id, start: date, end: 
         )
     ).all()
     by_member = {}
-    choice_updated = {}
     for row in choices:
         by_member.setdefault(row.membership_id, {})[row.split_id] = row.subgroup_id
-        choice_updated[(row.membership_id, row.split_id)] = row.updated_at
-    target_choices = by_member.get(target.id, {})
     splits = (await db.scalars(select(SubjectSplit).where(SubjectSplit.group_id == group_id))).all()
     own_weeks = set(
         (
@@ -821,6 +1133,10 @@ async def personal_with_group_fallback(db, group_id, user_id, start: date, end: 
             )
         )
     ).all()
+    public_rows, public_dates, _ = await verified_public_period_state(db, group_id, start, end)
+    public_days = set(public_dates)
+    configured = [split.subject_name for split in splits]
+    public_slots = {_choice_slot(row, configured) for row in public_rows}
     candidates = {}
     for source in peers:
         if source.week_start in own_weeks or source.user_id not in member_by_user:
@@ -830,21 +1146,38 @@ async def personal_with_group_fallback(db, group_id, user_id, start: date, end: 
         for lesson in json.loads(source.rows_json):
             # Re-shared rows are not independently verified by this account.
             # A subgroup change must not relabel another peer's lesson.
-            if lesson.get("source_scope") in {"common", "subgroup"}:
+            if lesson.get("source_scope") in {"common", "subgroup"} or lesson.get("personal_only"):
                 continue
             if not start <= date.fromisoformat(lesson["day"]) <= end:
                 continue
-            split = _split_for_ranepa_subject(splits, lesson["subject"])
-            if split is None and has_unverified_subgroup_hint(lesson.get("subgroup_hint")):
-                continue
-            if split is not None and (
-                split.id not in target_choices
-                or peer_choices.get(split.id) != target_choices[split.id]
-                or subgroup_choice_changed_since_check(
-                    choice_updated.get((member_by_user[source.user_id].id, split.id)),
-                    source.checked_at,
-                )
+            if (
+                lesson["day"] in public_days
+                and _choice_slot(lesson, configured) not in public_slots
             ):
+                continue
+            split = _split_for_ranepa_subject(splits, lesson["subject"])
+            # A peer can establish the time of a split/choice lesson, not
+            # which variant the recipient attends. No manual choice substitutes for LK.
+            if (
+                split is not None
+                or is_choice_subject(lesson["subject"])
+                or explicit_choice_hint(lesson.get("subgroup_hint"))
+            ):
+                key = (
+                    lesson["day"],
+                    lesson["starts"],
+                    lesson["ends"],
+                    lesson["subject"],
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                candidates.setdefault(key, []).append(
+                    (source.user_id, signature, True, source.checked_at)
+                )
+                continue
+            if has_unverified_subgroup_hint(lesson.get("subgroup_hint")):
                 continue
             key = tuple(
                 lesson.get(field)
@@ -880,6 +1213,8 @@ async def personal_with_group_fallback(db, group_id, user_id, start: date, end: 
                 "online_url": None,
                 "course_url": None,
                 "link_state": None,
+                "source_scope": "common",
+                "choice_generic": any(item[2] for item in contributors),
             }
         )
         checked = max(item[3] for item in contributors)
@@ -889,17 +1224,154 @@ async def personal_with_group_fallback(db, group_id, user_id, start: date, end: 
     return result
 
 
-def schedule_projection(personal, group):
+def overlay_verified_public(personal, public_rows, covered_dates):
+    """Replace only proven public coverage, never the farther LK horizon.
+
+    Input rows are normalized snapshot rows; only a caller with verified
+    complete date coverage may supply covered_dates. Individual-only lessons
+    require explicit provenance to be treated as personal-only. Nonconflicting
+    complete own LK observations may remain preliminary, never authoritative.
+    """
+    dates = set(covered_dates)
+    if not dates:
+        return {
+            **personal,
+            "lessons": [
+                {**row, "schedule_source": "lk_preliminary"} for row in personal["lessons"]
+            ],
+        }
+    configured = personal.get("choice_subjects", ())
+    own_rows = personal["lessons"]
+    public_keys = {_choice_slot(row, configured) for row in public_rows}
+    by_day = {}
+    for row in public_rows:
+        by_day.setdefault(row["day"], []).append(row)
+
+    def retain_preliminary(row):
+        if row["day"] not in dates:
+            return True
+        if not row.get("personal_verified") or row.get("source_scope") in {"common", "subgroup"}:
+            return False
+        key = _choice_slot(row, configured)
+        if key in public_keys:
+            return False
+        if row.get("personal_only"):
+            return True
+        # The real LK has no individual-subject flag. A complete own read
+        # establishes an observation, not that the subject is personal-only.
+        # Keep a nonconflicting observation locally, never assert that it
+        # overrides the public schedule or resurrect a moved same-day lesson.
+        if not row.get("personal_complete") or row.get("choice_generic") or row.get("cancelled"):
+            return False
+        for common in by_day.get(row["day"], ()):
+            if _choice_name(common["subject"], configured) == key[-1]:
+                return False
+            if time.fromisoformat(row["starts"]) < time.fromisoformat(common["ends"]) and (
+                time.fromisoformat(common["starts"]) < time.fromisoformat(row["ends"])
+            ):
+                return False
+        return True
+
+    result = [
+        {**row, "schedule_source": "lk_preliminary"} for row in own_rows if retain_preliminary(row)
+    ]
+
+    for row in public_rows:
+        if row["day"] not in dates:
+            continue
+        base = {
+            **row,
+            "stream_label": row.get("subgroup_hint"),
+            "source_scope": "public",
+            "personal_verified": False,
+            "online_url": None,
+            "course_url": None,
+            "schedule_source": "public",
+        }
+        # A hidden alternative is not proof of a different subject. Keep the
+        # visible public subject and redact unverified variant details.
+        if row.get("has_alternatives"):
+            base["choice_generic"] = True
+        key = _choice_slot(base, configured)
+        if _choice_known(base, configured):
+            base = {
+                **_generic_choice(base),
+                "cancelled": bool(row.get("cancelled")),
+                "source_scope": "public",
+                "schedule_source": "public",
+            }
+            if not base["cancelled"]:
+                matches = [
+                    item
+                    for item in own_rows
+                    if item.get("personal_verified")
+                    and not item.get("choice_generic")
+                    and not item.get("cancelled")
+                    and _choice_slot(item, configured) == key
+                ]
+                signatures = {
+                    tuple(normalized(item.get(f)) for f in ("teacher", "room", "stream_label"))
+                    for item in matches
+                }
+                if len(signatures) == 1:
+                    base.update(
+                        {
+                            field: matches[0].get(field)
+                            for field in ("teacher", "room", "stream_label", "lesson_type")
+                        }
+                    )
+                    base["choice_generic"] = False
+                    base["personal_verified"] = True
+                elif not matches:
+                    remembered = _remembered_choice(personal, row)
+                    if remembered:
+                        base.update(remembered)
+        # Existing cached links are usable only on matching verified own
+        # occurrences with the same room and teacher; never establish format.
+        if not base.get("cancelled") and not _physical_location(base.get("room")):
+            matches = [
+                item
+                for item in own_rows
+                if item.get("personal_verified")
+                and not item.get("cancelled")
+                and _choice_slot(item, configured) == key
+                and normalized(item.get("teacher")) == normalized(base.get("teacher"))
+                and normalized(item.get("room")) == normalized(base.get("room"))
+            ]
+            if len(matches) == 1 and normalized(base.get("room")):
+                meeting = matches[0].get("online_url")
+                course = matches[0].get("course_url")
+                if meeting and _safe_link(meeting):
+                    base["online_url"] = meeting
+                if course and _safe_course(course) and base.get("room") == "СДО":
+                    base["course_url"] = course
+        result.append(base)
+    covered = set(personal.get("covered_dates", ())) | dates
+    return {
+        **personal,
+        "lessons": result,
+        "covered_dates": sorted(covered),
+        "public_covered_dates": sorted(dates),
+        "complete": len(covered) == (personal["end"] - personal["start"]).days + 1,
+        "schedule_complete": len(covered) == (personal["end"] - personal["start"]).days + 1,
+    }
+
+
+def schedule_projection(personal, group, *, additional=(), keep_choice=False):
     """Existing app contract backed only by account-scoped or guarded peer rows."""
     zone = ZoneInfo(group.timezone)
     lessons = []
-    for row in personal["lessons"]:
+    for row in personal_student_rows(personal, additional):
         key = "\x1f".join(
             str(row.get(field) or "")
             for field in ("day", "starts", "ends", "subject", "teacher", "room", "stream_label")
         )
         identity = sha256(key.encode()).hexdigest()[:24]
         day = row["day"]
+        if row.get("choice_generic"):
+            identity = sha256(
+                "\x1f".join(_choice_slot(row, personal.get("choice_subjects", ()))).encode()
+            ).hexdigest()[:24]
         lessons.append(
             {
                 "id": f"ranepa:{day}:{identity}",
@@ -912,9 +1384,27 @@ def schedule_projection(personal, group):
                 .replace(tzinfo=zone)
                 .isoformat(),
                 "location": row["room"] or None,
-                "online_url": row["online_url"],
-                "course_url": row.get("course_url"),
+                **(
+                    {"stream_label": row["stream_label"]}
+                    if row.get("choice_slot") and row.get("stream_label")
+                    else {}
+                ),
+                **(
+                    {"personalization_source": row["personalization_source"]}
+                    if row.get("personalization_source")
+                    else {}
+                ),
+                "online_url": None if _physical_location(row.get("room")) else row["online_url"],
+                "course_url": None
+                if _physical_location(row.get("room"))
+                else row.get("course_url"),
                 "status": "cancelled" if row.get("cancelled") else "scheduled",
+                **(
+                    {"schedule_source": row["schedule_source"]}
+                    if row.get("schedule_source")
+                    else {}
+                ),
+                **({"choice_slot": True} if keep_choice and row.get("choice_slot") else {}),
             }
         )
     return {
@@ -936,9 +1426,60 @@ def schedule_with_group_fallback(personal, published, group):
     verified source cancellation can mark it cancelled, and ambiguous matches
     preserve both original published entries instead of hiding either.
     """
-    personal_view = schedule_projection(personal, group)
     zone = ZoneInfo(group.timezone)
-    result = [dict(row) for row in published["lessons"]]
+    configured = personal.get("choice_subjects", ())
+
+    def raw(row):
+        start = datetime.fromisoformat(row["starts_at"]).astimezone(zone)
+        end = datetime.fromisoformat(row["ends_at"]).astimezone(zone)
+        return {
+            "day": start.date().isoformat(),
+            "starts": start.time().isoformat(),
+            "ends": end.time().isoformat(),
+            "subject": row["subject"],
+            "teacher": row.get("teacher"),
+            "room": row.get("location"),
+            "subgroup_id": row.get("subgroup_id"),
+            "cancelled": row.get("status") == "cancelled",
+        }
+
+    public_dates = set(personal.get("public_covered_dates", ()))
+    published_rows = [
+        dict(row)
+        for row in published["lessons"]
+        if datetime.fromisoformat(row["starts_at"]).astimezone(zone).date().isoformat()
+        not in public_dates
+    ]
+    additional = [raw(row) for row in published_rows]
+    personal_view = schedule_projection(personal, group, additional=additional, keep_choice=True)
+    choice_keys = {
+        _choice_slot(raw(row), configured)
+        for row in personal_view["lessons"]
+        if row.get("choice_slot")
+    }
+    # The published calendar can itself contain several subgroup variants.
+    published_choices = {}
+    for row in published_rows:
+        key = _choice_slot(raw(row), configured)
+        if _choice_known(raw(row), configured) or key in choice_keys:
+            published_choices.setdefault(key, []).append(row)
+    for key in published_choices:
+        choice_keys.add(key)
+    result = [
+        row for row in published_rows if _choice_slot(raw(row), configured) not in choice_keys
+    ]
+    for key, variants in published_choices.items():
+        if any(
+            _choice_slot(raw(row), configured) == key and row.get("choice_slot")
+            for row in personal_view["lessons"]
+        ):
+            continue
+        active = [row for row in variants if row.get("status") != "cancelled"]
+        if active:
+            row = dict(active[0])
+            row.update(teacher=None, location=None, online_url=None, course_url=None)
+            row.pop("subgroup_id", None)
+            result.append(row)
     conflicts = 0
 
     def occurrence(row):
@@ -952,6 +1493,9 @@ def schedule_with_group_fallback(personal, published, group):
         )
 
     for source in personal_view["lessons"]:
+        if source.pop("choice_slot", False):
+            result.append(source)
+            continue
         key = occurrence(source)
         candidates = [
             index
@@ -974,14 +1518,24 @@ def schedule_with_group_fallback(personal, published, group):
             # A successful source read does not implicitly reverse editorial cancellation.
             continue
         merged = dict(old)
+        if source.get("schedule_source"):
+            merged["schedule_source"] = source["schedule_source"]
         for field in ("teacher", "location", "online_url", "course_url"):
             if source.get(field) is not None:
                 merged[field] = source[field]
+        if _physical_location(merged.get("location")):
+            merged["online_url"] = None
+            merged["course_url"] = None
         if source["status"] == "cancelled":
             merged["status"] = "cancelled"
         result[index] = merged
     if conflicts:
         LOGGER.warning("ranepa_schedule_occurrence_conflict count=%d", conflicts)
+    for row in result:
+        if _physical_location(row.get("location")):
+            row["online_url"] = None
+            if "course_url" in row:
+                row["course_url"] = None
     result.sort(key=lambda row: (row["starts_at"], row["id"]))
     personal_view["lessons"] = result
     personal_view["week_state"] = (

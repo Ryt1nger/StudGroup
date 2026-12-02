@@ -498,9 +498,17 @@ def test_worker_claims_only_connected_members_and_keeps_credentials_out_of_queue
                 assert "password" not in str(jobs[0].__dict__)
             seen = []
 
+            from studgroup.process_control import request_process
+
+            async with AsyncSession(engine) as db:
+                await request_process(db, "ranepa_lms", "disable")
+                await db.commit()
+            assert settings.ranepa_lms_enrichment_enabled is True
+
             async def fake_collect(
                 engine_, group_id, user_id, code, login, password, today, **kwargs
             ):
+                assert kwargs["lms_enrichment_enabled"] is False
                 assert kwargs["storage_state"] is None
                 assert kwargs["persist_session"] is None
                 seen.append((group_id, user_id, code, login, password))
@@ -951,7 +959,9 @@ def test_three_rucaptcha_attempts_precede_owner_fallback(
     assert reads == expected_attempts + 2
 
 
-@pytest.mark.parametrize("state", ["ambiguous", "identity_missing", "captcha_required"])
+@pytest.mark.parametrize(
+    "state", ["ambiguous", "identity_missing", "captcha_required", "lms_disabled"]
+)
 def test_worker_persists_verified_schedule_without_mocking_writer(tmp_path, monkeypatch, state):
     """The browser is fake, but the SQLAlchemy snapshot writer is real."""
     from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
@@ -1041,6 +1051,7 @@ def test_worker_persists_verified_schedule_without_mocking_writer(tmp_path, monk
                 )
 
             async def exits(_context, result, *_args, **_kwargs):
+                assert state != "lms_disabled"
                 lesson = result.snapshot.lessons[0]
                 key = (
                     lesson.day.isoformat(),
@@ -1064,6 +1075,7 @@ def test_worker_persists_verified_schedule_without_mocking_writer(tmp_path, monk
                 "test",
                 "test",
                 date(2026, 11, 16),
+                lms_enrichment_enabled=state != "lms_disabled",
             )
             assert outcome == ("captcha" if state == "captcha_required" else None)
             async with AsyncSession(engine) as db:
@@ -1073,7 +1085,12 @@ def test_worker_persists_verified_schedule_without_mocking_writer(tmp_path, monk
 
                 rows = json.loads(stored.rows_json)
                 assert len(rows) == 1
-                assert rows[0]["link_state"] == state
+                assert rows[0]["link_state"] == (
+                    "not_checked" if state == "lms_disabled" else state
+                )
+                if state == "lms_disabled":
+                    snapshots = (await db.scalars(select(RanepaPersonalSnapshot))).all()
+                    assert len(snapshots) == 6
         finally:
             await engine.dispose()
 
@@ -1183,8 +1200,9 @@ def test_failed_month_recheck_after_captcha_is_not_called_site_outage(monkeypatc
 
 
 @pytest.mark.parametrize("future_month_available", [True, False])
+@pytest.mark.parametrize("lms_enrichment_enabled", [True, False])
 def test_bounded_optional_sdo_discovery_never_invalidates_six_committed_weeks(
-    monkeypatch, future_month_available
+    monkeypatch, future_month_available, lms_enrichment_enabled
 ):
     from studgroup.ranepa_crawl_trace import CrawlTrace
 
@@ -1253,6 +1271,7 @@ def test_bounded_optional_sdo_discovery_never_invalidates_six_committed_weeks(
         )
 
     async def exits(*args, **kwargs):
+        assert lms_enrichment_enabled
         await asyncio.Event().wait()  # Never finishes; budget MUST cancel it.
 
     async def save(db, group_id, user_id, snapshot, **kwargs):
@@ -1283,6 +1302,7 @@ def test_bounded_optional_sdo_discovery_never_invalidates_six_committed_weeks(
             date(2026, 11, 24),
             trace=trace,
             stats=stats,
+            lms_enrichment_enabled=lms_enrichment_enabled,
         )
     )
     assert months == [(2026, 11), (2026, 12), (2027, 1)]
@@ -1292,7 +1312,7 @@ def test_bounded_optional_sdo_discovery_never_invalidates_six_committed_weeks(
     assert saved == [date(2026, 11, 23) + timedelta(weeks=i) for i in range(expected_count)]
     if future_month_available:
         assert trace.events[-1]["step"] == "schedule_verified"
-    assert any(e["step"] == "sdo_exits_timed_out" for e in trace.events)
+    assert any(e["step"] == "sdo_exits_timed_out" for e in trace.events) == lms_enrichment_enabled
 
 
 def test_account_timeout_preserves_complete_snapshots(monkeypatch):

@@ -84,15 +84,15 @@ def test_five_group_ai_slots_are_evenly_spaced_and_deterministic():
     assert staggered_offsets([]) == {}
 
 
-def test_group_ai_slot_opens_only_at_its_assigned_minute_each_hour():
+def test_group_ai_slot_opens_only_at_its_assigned_minute_each_two_hour_window():
     tz = "Europe/Moscow"
-    at = stamp("08:11:59")
+    at = stamp("07:11:59")
     assert staggered_slot(at, tz, 12) is None
-    opened = staggered_slot(stamp("08:12:00"), tz, 12)
-    assert opened == stamp("08:12:00").astimezone(UTC)
+    opened = staggered_slot(stamp("07:12:00"), tz, 12)
+    assert opened == stamp("07:12:00").astimezone(UTC)
     assert staggered_slot(stamp("08:59:00"), tz, 12) == opened
-    assert staggered_slot(stamp("09:00:00"), tz, 12) is None
-    assert staggered_slot(stamp("09:12:00"), tz, 12) == opened + timedelta(hours=1)
+    assert staggered_slot(stamp("09:00:00"), tz, 12) == opened
+    assert staggered_slot(stamp("09:12:00"), tz, 12) == opened + timedelta(hours=2)
     assert staggered_slot(stamp("06:48:00"), tz, 48) is None
     assert staggered_slot(stamp("06:48:00"), tz, 48, allow_overnight=True) is not None
     with pytest.raises(ValueError, match="minute_offset"):
@@ -107,7 +107,7 @@ def test_silence_never_calls_provider_and_import_does_not_wake_schedule(client):
     assert provider.calls == 0
 
 
-def test_live_messages_wait_for_hour_and_are_not_repeated(client):
+def test_live_messages_wait_for_two_hour_slot_and_are_not_repeated(client):
     provider = Provider()
     seed(client, stamp("06:55:00"))
     assert run(client, stamp("06:59:00"), provider) == "outside_hours"
@@ -116,11 +116,11 @@ def test_live_messages_wait_for_hour_and_are_not_repeated(client):
     seed(client, stamp("07:05:00"), mid=2)
     assert run(client, stamp("07:20:00"), provider) == "idle"
     assert run(client, stamp("07:30:00"), provider) == "idle"
-    assert run(client, stamp("08:00:00"), provider) == "completed"
+    assert run(client, stamp("09:00:00"), provider) == "completed"
     assert provider.calls == 2
 
 
-def test_new_hour_requires_activity_newer_than_the_previous_package(client):
+def test_new_slot_requires_activity_newer_than_the_previous_package(client):
     provider = Provider()
     seed(client, stamp("06:55:00"))
     assert run(client, stamp("07:00:00"), provider) == "completed"
@@ -155,7 +155,7 @@ def test_new_hour_requires_activity_newer_than_the_previous_package(client):
             await db.commit()
 
     asyncio.run(wake_with_activity())
-    assert run(client, stamp("08:00:01"), provider) == "completed"
+    assert run(client, stamp("09:00:01"), provider) == "completed"
     assert provider.calls == 2
 
 
@@ -171,13 +171,13 @@ def test_late_extension_requires_recent_group_signal(client):
     assert run(client, stamp("00:00:00"), provider) == "outside_hours"
 
 
-def test_failed_request_is_not_retried_before_next_hour(client):
+def test_failed_request_is_not_retried_before_next_two_hour_slot(client):
     provider = Provider(failure="provider_unavailable")
     seed(client, stamp("07:00:00"))
     run(client, stamp("07:00:00"), provider)
     assert provider.calls == 1
     assert run(client, stamp("07:10:00"), provider) == "idle"
-    run(client, stamp("08:00:00"), provider)
+    run(client, stamp("09:00:00"), provider)
     assert provider.calls == 2
 
 
@@ -192,7 +192,7 @@ def test_connection_recovery_retries_only_unfinished_job_in_same_slot(client):
     assert run(client, stamp("07:01:30"), provider) == "completed"
     assert run(client, stamp("07:02:00"), provider) == "idle"
     assert provider.calls == 3
-    assert run(client, stamp("08:00:00"), provider) == "completed"
+    assert run(client, stamp("09:00:00"), provider) == "completed"
     assert provider.calls == 4
 
 
@@ -229,7 +229,7 @@ def test_webhook_signal_is_idempotent_and_noop_edits_are_free(client):
     asyncio.run(read())
 
 
-def test_production_hourly_slots_cover_night_without_disabling_batching():
+def test_production_two_hour_slots_cover_night_without_invalid_midnight_hours():
     from datetime import UTC, datetime
 
     from studgroup.ai_schedule import window
@@ -237,6 +237,6 @@ def test_production_hourly_slots_cover_night_without_disabling_batching():
     night = datetime(2026, 11, 6, 1, 23, tzinfo=UTC)
     assert window(night, "Europe/Moscow") is None
     slot, cutoff, extended = window(night, "Europe/Moscow", allow_overnight=True)
-    assert slot == datetime(2026, 11, 6, 1, 0, tzinfo=UTC)
+    assert slot == datetime(2026, 11, 6, 0, 0, tzinfo=UTC)
     assert not extended
     assert cutoff > slot

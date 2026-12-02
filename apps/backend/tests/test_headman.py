@@ -73,25 +73,30 @@ def deliver(client, text="", callback=None, uid=1, forward=None):
     assert response.status_code == 200, response.text
 
 
-def last(client):
+def last(client, *, chat_id=None):
     async def read(db):
-        row = await db.scalar(
-            select(BotOutbox)
-            # Match the worker: superseded frames are never shown, regardless of timestamps.
-            .where(
-                BotOutbox.method.in_(["sendMessage", "renderPanel", "panelAux"]),
-                BotOutbox.state != "superseded",
+        rows = (
+            await db.scalars(
+                select(BotOutbox)
+                # Match the worker: superseded frames are never shown, regardless of timestamps.
+                .where(
+                    BotOutbox.method.in_(["sendMessage", "renderPanel", "panelAux"]),
+                    BotOutbox.state != "superseded",
+                )
+                .order_by(BotOutbox.available_at.desc(), BotOutbox.id.desc())
             )
-            .order_by(BotOutbox.available_at.desc())
-            .limit(1)
-        )
-        return json.loads(row.payload)
+        ).all()
+        for row in rows:
+            payload = json.loads(row.payload)
+            if chat_id is None or payload.get("chat_id") == chat_id:
+                return payload
+        raise AssertionError("outbox_message_missing")
 
     return run(client, read)
 
 
 def click(client, label):
-    buttons = last(client).get("reply_markup", {}).get("inline_keyboard", [])
+    buttons = last(client, chat_id=1).get("reply_markup", {}).get("inline_keyboard", [])
     button = next(b for row in buttons for b in row if label in b["text"])
     callback = button["callback_data"]
     deliver(client, callback=callback)

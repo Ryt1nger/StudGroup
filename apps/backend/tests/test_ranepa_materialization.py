@@ -20,6 +20,7 @@ from studgroup.models import (
     Subgroup,
     SubjectSplit,
     User,
+    UserProfile,
 )
 from studgroup.ranepa_crawl_jobs import _coverage_satisfied, claim_next, enqueue_week, finish
 from studgroup.ranepa_crawl_plan import CrawlCandidate
@@ -134,7 +135,7 @@ def test_representative_upsert_is_idempotent_and_preserves_subgroup_isolation(tm
                 stats = await materialize_verified_facts(
                     db, group_id, users[0], WEEK, checked_at=CHECKED
                 )
-                assert stats == {"users_materialized": 2, "lessons_added": 3}
+                assert stats == {"users_materialized": 2, "lessons_added": 4}
                 await db.commit()
             async with AsyncSession(engine) as db:
                 a = await personal_period(db, group_id, users[1], WEEK, WEEK + timedelta(days=6))
@@ -143,7 +144,10 @@ def test_representative_upsert_is_idempotent_and_preserves_subgroup_isolation(tm
                     "Общий предмет",
                     "Иностранный язык",
                 }
-                assert {row["subject"] for row in b["lessons"]} == {"Общий предмет"}
+                assert {row["subject"] for row in b["lessons"]} == {
+                    "Общий предмет",
+                    "Иностранный язык",
+                }
                 assert b["schedule_complete"] is True
                 assert b["source_checked"] is False
                 assert b["oldest_required_checked_at"] is None
@@ -180,7 +184,10 @@ def test_representative_upsert_is_idempotent_and_preserves_subgroup_isolation(tm
                 new_view = await personal_period(
                     db, group_id, users[1], WEEK, WEEK + timedelta(days=6)
                 )
-                assert {row["subject"] for row in new_view["lessons"]} == {"Общий предмет"}
+                assert {row["subject"] for row in new_view["lessons"]} == {
+                    "Общий предмет",
+                    "Иностранный язык",
+                }
         finally:
             await engine.dispose()
 
@@ -287,7 +294,10 @@ def test_borrowed_snapshot_cannot_be_rebroadcast_or_cover_a_new_subgroup(tmp_pat
                 outcome = await materialize_verified_facts(db, group_id, users[1], WEEK)
                 assert outcome == {"users_materialized": 0, "lessons_added": 0}
                 b = await personal_period(db, group_id, users[2], WEEK, WEEK + timedelta(days=6))
-                assert {item["subject"] for item in b["lessons"]} == {"Общий предмет"}
+                assert {item["subject"] for item in b["lessons"]} == {
+                    "Общий предмет",
+                    "Иностранный язык",
+                }
 
                 # Nor may the borrowed A row suppress a real B account crawl.
                 await enqueue_week(
@@ -305,8 +315,8 @@ def test_borrowed_snapshot_cannot_be_rebroadcast_or_cover_a_new_subgroup(tmp_pat
     asyncio.run(scenario())
 
 
-def test_unconfigured_subgroup_hint_is_neither_fallback_nor_shared(tmp_path):
-    """A subgroup tag in an unconfigured subject is not a common-group fact."""
+def test_unconfigured_choice_subject_is_shared_as_generic_slot_only(tmp_path):
+    """An elective without a configured split still has a public subject/time slot."""
 
     async def scenario():
         engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/hints.db")
@@ -350,14 +360,24 @@ def test_unconfigured_subgroup_hint_is_neither_fallback_nor_shared(tmp_path):
                 fallback = await personal_with_group_fallback(
                     db, group_id, users[2], WEEK, WEEK + timedelta(days=6)
                 )
-                assert {item["subject"] for item in fallback["lessons"]} == {"Общий семинар"}
+                assert {item["subject"] for item in fallback["lessons"]} == {
+                    "Общий семинар",
+                    "Неразмеченный факультатив",
+                }
+                elective = next(item for item in fallback["lessons"] if item["choice_generic"])
+                assert elective["teacher"] is None and elective["room"] is None
                 await materialize_verified_facts(db, group_id, users[0], WEEK)
                 await db.commit()
             async with AsyncSession(engine) as db:
                 projected = await personal_period(
                     db, group_id, users[2], WEEK, WEEK + timedelta(days=6)
                 )
-                assert {item["subject"] for item in projected["lessons"]} == {"Общий семинар"}
+                assert {item["subject"] for item in projected["lessons"]} == {
+                    "Общий семинар",
+                    "Неразмеченный факультатив",
+                }
+                elective = next(item for item in projected["lessons"] if item["choice_generic"])
+                assert elective["teacher"] is None and elective["room"] is None
         finally:
             await engine.dispose()
 
@@ -380,14 +400,28 @@ def test_switching_source_subgroup_invalidates_old_split_evidence(tmp_path):
                 fallback = await personal_with_group_fallback(
                     db, group_id, users[2], WEEK, WEEK + timedelta(days=6)
                 )
-                assert {lesson["subject"] for lesson in fallback["lessons"]} == {"Общий предмет"}
+                assert {lesson["subject"] for lesson in fallback["lessons"]} == {
+                    "Общий предмет",
+                    "Иностранный язык",
+                }
+                elective = next(
+                    lesson for lesson in fallback["lessons"] if lesson["choice_generic"]
+                )
+                assert elective["teacher"] is None
                 await materialize_verified_facts(db, group_id, users[0], WEEK)
                 await db.commit()
             async with AsyncSession(engine, expire_on_commit=False) as db:
                 projected = await personal_period(
                     db, group_id, users[2], WEEK, WEEK + timedelta(days=6)
                 )
-                assert {lesson["subject"] for lesson in projected["lessons"]} == {"Общий предмет"}
+                assert {lesson["subject"] for lesson in projected["lessons"]} == {
+                    "Общий предмет",
+                    "Иностранный язык",
+                }
+                elective = next(
+                    lesson for lesson in projected["lessons"] if lesson["choice_generic"]
+                )
+                assert elective["teacher"] is None
                 await enqueue_week(
                     db,
                     WEEK,
@@ -471,20 +505,23 @@ def test_complete_empty_week_clears_peer_rows_but_partial_does_not(tmp_path):
                 (ExternalLesson(WEEK, time(9), time(10, 20), "Общий предмет"),),
             )
             async with AsyncSession(engine) as db:
-                await remember_personal(
-                    db,
-                    group_id,
-                    users[0],
-                    partial,
-                    group_identity_verified=False,
-                    source_complete=False,
-                    checked_at=CHECKED + timedelta(minutes=1),
+                assert (
+                    await remember_personal(
+                        db,
+                        group_id,
+                        users[0],
+                        partial,
+                        group_identity_verified=False,
+                        source_complete=False,
+                        checked_at=CHECKED + timedelta(minutes=1),
+                    )
+                    == "ignored"
                 )
                 await db.commit()
             async with AsyncSession(engine) as db:
-                with pytest.raises(ValueError, match="source_identity_unverified"):
-                    await materialize_verified_facts(db, group_id, users[0], WEEK)
-                await db.rollback()
+                preserved = await db.get(RanepaPersonalSnapshot, (group_id, users[0], WEEK))
+                assert preserved.identity_verified and preserved.source_complete
+                assert len(json.loads(preserved.rows_json)) == 2
                 peer = await personal_period(db, group_id, users[1], WEEK, WEEK + timedelta(days=6))
                 assert len(peer["lessons"]) == 2
             async with AsyncSession(engine) as db:
@@ -582,7 +619,7 @@ def test_coverage_requires_committed_recipient_proof_and_fresh_subgroup(tmp_path
             async with AsyncSession(engine) as db:
                 assert await _coverage_satisfied(db, job_a, CHECKED + timedelta(minutes=2))
                 assert not await _coverage_satisfied(db, job_b, CHECKED + timedelta(minutes=2))
-                assert not await _coverage_satisfied(db, job_a, CHECKED + timedelta(hours=7))
+                assert not await _coverage_satisfied(db, job_a, CHECKED + timedelta(hours=13))
                 choice = await db.get(MemberSubgroup, (UUID(int=1002), split_id))
                 choice.subgroup_id = subgroups[1].id
                 choice.updated_at = CHECKED + timedelta(minutes=3)
@@ -590,7 +627,10 @@ def test_coverage_requires_committed_recipient_proof_and_fresh_subgroup(tmp_path
             async with AsyncSession(engine) as db:
                 assert not await _coverage_satisfied(db, job_a, CHECKED + timedelta(minutes=4))
                 view = await personal_period(db, group_id, users[1], WEEK, WEEK + timedelta(days=6))
-                assert {row["subject"] for row in view["lessons"]} == {"Общий предмет"}
+                assert {row["subject"] for row in view["lessons"]} == {
+                    "Общий предмет",
+                    "Иностранный язык",
+                }
         finally:
             await engine.dispose()
 
@@ -807,6 +847,129 @@ def test_changed_teacher_and_room_do_not_reuse_stale_online_link(tmp_path):
                 assert lesson["room"] == "Д-101"
                 assert lesson["online_url"] is None
                 assert lesson["course_url"] is None
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_connected_account_cannot_be_covered_before_own_lk_read(tmp_path):
+    async def scenario():
+        engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/personal-coverage.db")
+        try:
+            group_id, users, _, _ = await fixture(engine)
+            job = RanepaCrawlJob(group_id=group_id, user_id=users[1], week_start=WEEK)
+            async with AsyncSession(engine) as db:
+                await materialize_verified_facts(db, group_id, users[0], WEEK)
+                db.add(
+                    UserProfile(
+                        user_id=users[1],
+                        sdu_credential_id=UUID(int=555),
+                        updated_at=CHECKED,
+                    )
+                )
+                await db.commit()
+            async with AsyncSession(engine) as db:
+                assert not await _coverage_satisfied(db, job, CHECKED + timedelta(minutes=2))
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_explicit_personal_only_provenance_never_materializes_to_peers(tmp_path):
+    async def scenario():
+        engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/private.db")
+        try:
+            group_id, users, _, _ = await fixture(engine)
+            private = ExternalLesson(WEEK, time(13), time(14), "Личный предмет", personal_only=True)
+            snapshot = WeekSnapshot(CODE, WEEK, WEEK + timedelta(days=6), (private,))
+            async with AsyncSession(engine) as db:
+                db.add(
+                    UserProfile(
+                        user_id=users[0], sdu_credential_id=UUID(int=1234), updated_at=CHECKED
+                    )
+                )
+                await db.flush()
+                await remember_personal(
+                    db,
+                    group_id,
+                    users[0],
+                    snapshot,
+                    group_identity_verified=True,
+                    source_complete=True,
+                    checked_at=CHECKED + timedelta(minutes=1),
+                )
+                await materialize_verified_facts(db, group_id, users[0], WEEK)
+                own = await personal_period(db, group_id, users[0], WEEK, WEEK)
+                assert any(row.get("personal_only") for row in own["lessons"])
+                peer = await personal_with_group_fallback(db, group_id, users[1], WEEK, WEEK)
+                assert all(row["subject"] != private.subject for row in peer["lessons"])
+                profile = await db.get(UserProfile, users[0])
+                profile.sdu_credential_id = None
+                await db.flush()
+                disconnected = await personal_period(db, group_id, users[0], WEEK, WEEK)
+                assert all(row["subject"] != private.subject for row in disconnected["lessons"])
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_public_covered_lk_only_observation_is_not_shared(tmp_path):
+    from studgroup.ranepa_storage import configure_source, remember_snapshot
+
+    async def scenario():
+        engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/public-isolation.db")
+        try:
+            group_id, users, _, _ = await fixture(engine)
+            common = ExternalLesson(WEEK, time(9), time(10, 20), "Общий предмет")
+            extra = ExternalLesson(WEEK, time(14), time(15, 20), "Дополнительная дисциплина")
+            async with AsyncSession(engine) as db:
+                db.add(
+                    UserProfile(
+                        user_id=users[0], sdu_credential_id=UUID(int=1234), updated_at=CHECKED
+                    )
+                )
+                await db.flush()
+                await remember_personal(
+                    db,
+                    group_id,
+                    users[0],
+                    WeekSnapshot(CODE, WEEK, WEEK + timedelta(days=6), (common, extra)),
+                    group_identity_verified=True,
+                    source_complete=True,
+                    checked_at=CHECKED + timedelta(minutes=1),
+                )
+                source_uuid = UUID(int=4567)
+                source = await configure_source(db, group_id, CODE, source_uuid)
+                await remember_snapshot(
+                    db,
+                    group_id,
+                    WeekSnapshot(CODE, WEEK, WEEK + timedelta(days=6), (common,)),
+                    source_complete=True,
+                    expected_uuid=source_uuid,
+                    checked_at=CHECKED + timedelta(minutes=2),
+                )
+                source.sync_enabled = True
+                await db.flush()
+                # Read fallback before any materialization must also isolate the extra.
+                peer = await personal_with_group_fallback(db, group_id, users[1], WEEK, WEEK)
+                assert {row["subject"] for row in peer["lessons"]} == {common.subject}
+                await materialize_verified_facts(db, group_id, users[0], WEEK)
+                own = await personal_with_group_fallback(db, group_id, users[0], WEEK, WEEK)
+                assert {row["subject"] for row in own["lessons"]} == {common.subject, extra.subject}
+                assert (
+                    next(
+                        row["schedule_source"]
+                        for row in own["lessons"]
+                        if row["subject"] == extra.subject
+                    )
+                    == "lk_preliminary"
+                )
+                target = await db.get(RanepaPersonalSnapshot, (group_id, users[1], WEEK))
+                assert extra.subject not in target.rows_json
+                assert common.subject in target.rows_json
         finally:
             await engine.dispose()
 

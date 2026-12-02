@@ -10,13 +10,15 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from studgroup.models import BackgroundProcess
-from studgroup.process_control import PROCESS_NAMES, ensure_process
+from studgroup.process_control import PROCESS_NAMES, RANEPA_MODES, ensure_process
 
 LABELS = {
     "ai": "AI / DeepSeek",
     "sdo": "SDO / RANEPA",
     "telegram_outbox": "Telegram outbox",
     "scheduler": "Scheduler",
+    "ranepa_public": "RANEPA / публичное расписание",
+    "ranepa_lms": "RANEPA / LMS-ссылки",
 }
 ALERT_PREFIX = "process-control:"
 ERROR_CODES = {
@@ -65,7 +67,8 @@ async def queue_alert(db, settings, row, text, now):
     from studgroup.bot_admin import enqueue_once
 
     owner = settings.bot_admin_user_id
-    if type(owner) is int and owner > 0:
+    # Mode acknowledgements are not starts of separate workers.
+    if row.name not in RANEPA_MODES and type(owner) is int and owner > 0:
         await enqueue_once(
             db,
             "sendMessage",
@@ -115,6 +118,36 @@ async def report_process(
             )
         await db.commit()
         return True
+
+
+async def acknowledge_ranepa_modes(engine, settings, *, public_ready, lk_ready):
+    """Report desired modes only at the existing worker's safe points."""
+    defaults = (
+        ("ranepa_public", settings.ranepa_public_scan_enabled, public_ready),
+        ("ranepa_lms", settings.ranepa_lms_enrichment_enabled, lk_ready),
+    )
+    intents = {}
+    reports = []
+    async with AsyncSession(engine) as db:
+        for name, default, ready in defaults:
+            row = await db.get(BackgroundProcess, name)
+            intent = Intent(
+                default if row is None or row.enabled is None else row.enabled,
+                row.generation if row is not None else 0,
+            )
+            intents[name] = intent
+            status = "running" if ready and intent.enabled else "stopped"
+            if (
+                row is None
+                or row.applied_generation != intent.generation
+                or row.status != status
+                or row.heartbeat_at is None
+                or datetime.now(UTC) - utc(row.heartbeat_at) >= timedelta(seconds=30)
+            ):
+                reports.append((name, intent.generation, status))
+    for name, generation, status in reports:
+        await report_process(engine, settings, name, generation, status)
+    return intents
 
 
 class ProcessGate:

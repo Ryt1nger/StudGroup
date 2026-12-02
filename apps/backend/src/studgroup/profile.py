@@ -218,6 +218,9 @@ async def update_profile(
     if row is None:
         row = UserProfile(user_id=user.id, updated_at=datetime.now(UTC))
         db.add(row)
+    if supplied_sdo or body.clear_sdu_password or "sdu_login" in fields:
+        await db.flush()
+        row = await db.get(UserProfile, user.id, with_for_update=True, populate_existing=True)
     store = configured_store(request.app.state.settings)
     ydb_record = None
     if store and row.sdu_credential_id:
@@ -225,6 +228,7 @@ async def update_profile(
             ydb_record = await store.get(row.sdu_credential_id)
         except CredentialStoreUnavailable:
             raise ApiError("service_unavailable", "Хранение реквизитов недоступно", 503) from None
+    previous_sdo_login = normalize_sdo_login(ydb_record[0] if ydb_record else row.sdu_login)
     for name in (
         "first_name",
         "last_name",
@@ -297,6 +301,13 @@ async def update_profile(
             if fernet is None:
                 raise ApiError("service_unavailable", "Хранение пароля сейчас недоступно", 503)
             row.sdu_password_encrypted = fernet.encrypt(secret.encode()).decode()
+    current_sdo_login = normalize_sdo_login(ydb_record[0] if ydb_record else row.sdu_login)
+    if body.clear_sdu_password or (
+        "sdu_login" in fields and current_sdo_login != previous_sdo_login
+    ):
+        from studgroup.ranepa_personal import reset_account_schedule
+
+        await reset_account_schedule(db, user.id, row)
     row.updated_at = datetime.now(UTC)
     if supplied_sdo and row.sdu_credential_id and not body.clear_sdu_password:
         from studgroup.ranepa_crawl_jobs import enqueue_new_group_account

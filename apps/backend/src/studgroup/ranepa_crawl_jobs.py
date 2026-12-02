@@ -9,6 +9,7 @@ from sqlalchemy.orm import aliased
 
 from studgroup.models import (
     Group,
+    GroupScheduleSource,
     Membership,
     MemberSubgroup,
     RanepaCrawlJob,
@@ -18,12 +19,13 @@ from studgroup.models import (
     SubjectSplit,
     UrgentSDORun,
     UrgentSDOTarget,
+    UserProfile,
 )
 from studgroup.ranepa_crawl_plan import CrawlCandidate, fair_crawl_order
 from studgroup.ranepa_schedule import subgroup_choice_changed_since_check
 
 LEASE = timedelta(hours=1)
-REFRESH = timedelta(hours=6)
+REFRESH = timedelta(hours=12)
 CREDENTIALS_UPDATED = "credentials_updated"
 CONSENT_REVALIDATED = "consent_revalidated"
 REVALIDATED = (CREDENTIALS_UPDATED, CONSENT_REVALIDATED)
@@ -118,7 +120,7 @@ async def enqueue_week(
             or not group.academic_group_code
         ):
             continue
-        # A student's six-hour cooldown spans group memberships and week boundaries.
+        # A student's 12-hour cooldown spans group memberships and week boundaries.
         # finished_at remains on a refreshed job until its next completion.
         last_completed_at = await db.scalar(
             select(func.max(RanepaCrawlJob.finished_at)).where(
@@ -211,6 +213,15 @@ async def _coverage_satisfied(db, candidate: RanepaCrawlJob, now: datetime) -> b
     )
     if target is None:
         return False
+    profile = await db.get(UserProfile, candidate.user_id)
+    if profile and (profile.sdu_credential_id or profile.sdu_password_encrypted):
+        # Peer coverage is not personal LK verification. A connected account
+        # must receive its own scan rather than remain covered indefinitely.
+        checked = target.checked_at
+        if checked.tzinfo is None:
+            checked = checked.replace(tzinfo=UTC)
+        if not target.identity_verified or not target.source_complete or checked < now - REFRESH:
+            return False
     splits = (
         await db.scalars(select(SubjectSplit).where(SubjectSplit.group_id == candidate.group_id))
     ).all()
@@ -317,7 +328,7 @@ async def claim_next(
 ):
     """Claim a due account, or one per user during the owner-approved rescan.
 
-    An explicit full rescan skips the usual six-hour filter for this claim only.
+    An explicit full rescan skips the usual 12-hour filter for this claim only.
     The latest finished_at remains persisted, so regular runs stay throttled.
     """
     if (group_id is None) != (user_id is None):
@@ -343,6 +354,13 @@ async def claim_next(
         # second browser even when another process has already committed.
         acquired = await db.scalar(text("SELECT pg_try_advisory_xact_lock(832610069)"))
         if not acquired:
+            return None
+        public_live = await db.scalar(
+            select(GroupScheduleSource.group_id)
+            .where(GroupScheduleSource.scan_claimed_at >= now - timedelta(minutes=3))
+            .limit(1)
+        )
+        if public_live is not None:
             return None
         live = await db.scalar(
             select(RanepaCrawlJob.id)
@@ -384,7 +402,7 @@ async def claim_next(
         stale.claimed_at = None
     # Filter not-yet-due accounts IN the DB query, not after claiming the
     # first row; one cooling down must never block another eligible account.
-    # A second membership or next week's job cannot bypass the six-hour clock.
+    # A second membership or next week's job cannot bypass the 12-hour clock.
     completed = aliased(RanepaCrawlJob)
     locked = aliased(RanepaCrawlJob)
     recovered = aliased(RanepaCrawlJob)

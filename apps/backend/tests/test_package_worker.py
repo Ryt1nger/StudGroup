@@ -1362,7 +1362,7 @@ def test_production_package_runs_after_engine_and_release_windows_close(client):
     assert set(states(client).values()) == {"completed"}
 
 
-def test_owner_funded_pilot_runs_at_most_one_new_package_per_group_per_hour(client):
+def test_owner_funded_pilot_runs_at_most_one_new_package_per_group_per_two_hours(client):
     seed(client)
     make_new(client)
     cfg = settings(owner_funded_pilot=True)
@@ -1389,9 +1389,9 @@ def test_owner_funded_pilot_runs_at_most_one_new_package_per_group_per_hour(clie
     )
     assert second.requests == []
     assert count(client, ShadowEvaluationRun) == 1
-    # The old completed_at + 1h gate would skip this next hourly slot.
+    # The old completed_at gate must not skip the next two-hour slot.
     assert (
-        step(client, second, settings(owner_funded_pilot=True), now + timedelta(hours=1, minutes=1))
+        step(client, second, settings(owner_funded_pilot=True), now + timedelta(hours=2, minutes=1))
         == "completed"
     )
     assert len(second.requests) == 2
@@ -1819,7 +1819,7 @@ def test_failed_image_does_not_release_dependent_text_or_unverified_ocr(client):
     assert all("UNVERIFIED_FAILED_PHOTO" not in str(req.user_payload) for req in provider.requests)
 
 
-def test_catchup_small_tail_uses_hourly_slot_not_minute_loop(client):
+def test_catchup_small_tail_uses_two_hour_slot_not_minute_loop(client):
     seed(client)
     make_new(client)
     now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
@@ -1835,7 +1835,7 @@ def test_catchup_small_tail_uses_hourly_slot_not_minute_loop(client):
     assert step(client, next_provider, cfg, now + timedelta(minutes=2)) == "idle"
     assert not next_provider.requests
     assert states(client)[34] == "pending"
-    assert step(client, next_provider, cfg, now + timedelta(hours=1)) == "completed"
+    assert step(client, next_provider, cfg, now + timedelta(hours=2)) == "completed"
     assert next_provider.targets == [34]
 
 

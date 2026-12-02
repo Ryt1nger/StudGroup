@@ -16,7 +16,8 @@ async def request_with_body(text, *, status=200, content_type="text/html"):
     def response(request):
         assert request.url.host == "my.ranepa.ru"
         assert request.url.params.get("f") == str(UUID_GROUP)
-        assert request.url.params.get("by") == "group"
+        assert request.url.params.get("by") == "agroup"
+        assert request.url.params.get("type") == "schedule"
         return httpx.Response(status, text=text, headers={"content-type": content_type})
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(response)) as client:

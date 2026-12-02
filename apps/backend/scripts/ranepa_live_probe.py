@@ -17,9 +17,9 @@ from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright
 
 from studgroup.ranepa_discovery import DiscoveryError, find_candidates
-from studgroup.ranepa_probe import SCHEDULE_URL, SourceAccessError
+from studgroup.ranepa_probe import SCHEDULE_URL, SourceAccessError, public_group_url
 from studgroup.ranepa_proxy import current_proxy_url, playwright_proxy_settings
-from studgroup.ranepa_public import extract_public_schedule
+from studgroup.ranepa_public import extract_public_schedule, public_group_slots, scroll_public_page
 from studgroup.ranepa_schedule import group_code, normalized
 
 QUERY_SELECTORS = (
@@ -154,14 +154,17 @@ async def live_discovery(code: str) -> dict:
                 return {"status": "ambiguous_group", "matching_uuid_count": len(ids)}
 
             uuid = next(iter(ids))
-            url = f"{SCHEDULE_URL}?by=group&f={uuid}&type=schedule"
+            url = public_group_url(uuid)
             try:
                 await page.goto(url, wait_until="domcontentloaded", timeout=30000)
                 await page.wait_for_timeout(2000)
+                await scroll_public_page(page)
                 html = await page.content()
                 start = datetime.now(ZoneInfo("Europe/Moscow")).date()
                 start -= timedelta(days=start.weekday())
-                week = extract_public_schedule(html, code, start, start + timedelta(days=6))
+                week = public_group_slots(
+                    extract_public_schedule(html, code, start, start + timedelta(days=13))
+                )
             except (SourceAccessError, PlaywrightError) as error:
                 # Never mark a UUID as verified before we can see its group.
                 kind = str(error) if isinstance(error, SourceAccessError) else "page_unavailable"

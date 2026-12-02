@@ -157,7 +157,7 @@ def test_retry_and_restart_keep_same_run_and_preserve_unknown_reservation(client
     assert recovered.screen_calls == 0
 
 
-def test_retry_freezes_group_and_new_hour_until_unfinished_stage_recovers(client):
+def test_retry_freezes_group_and_new_slot_until_unfinished_stage_recovers(client):
     seed(client, at("06:55:00"), mid=1)
     seed(client, at("06:56:00"), mid=2)
     broken = CascadeProvider(failure="provider_unreachable")
@@ -172,7 +172,8 @@ def test_retry_freezes_group_and_new_hour_until_unfinished_stage_recovers(client
     assert waiting.screen_calls == 0 and waiting.calls == 1
     assert run(client, waiting, "08:00:36") == "completed"
     assert waiting.calls == 2  # The old run finishes before message #3 can start.
-    assert run(client, waiting, "08:00:41") == "screened"
+    assert run(client, waiting, "08:00:41") == "idle"
+    assert run(client, waiting, "09:00:00") == "screened"
     assert waiting.screen_calls == 1
 
 
@@ -245,7 +246,7 @@ def test_new_messages_belong_to_next_slot_and_silence_produces_no_report(client)
     assert run(client, provider, "07:20:00") == "idle"
     assert len(notices(client)) == 2
     assert run(client, provider, "07:30:00") == "idle"
-    assert run(client, provider, "08:00:00") == "completed"
+    assert run(client, provider, "09:00:00") == "completed"
     assert len(notices(client)) == 4
 
     async def check():

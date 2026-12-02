@@ -102,3 +102,30 @@ def test_process_sleep_wakes_for_new_urgent_request(monkeypatch):
     gate = ProcessGate(None, None, "sdo", True)
     asyncio.run(gate.sleep(1, 3600, wake=wake))
     assert elapsed == 5
+
+
+def test_ranepa_mode_acknowledgement_does_not_start_an_independent_worker(client):
+    from studgroup.process_runtime import acknowledge_ranepa_modes
+
+    settings = client.app.state.settings
+    settings.bot_admin_user_id = 1
+    owner = {"Authorization": "Bearer valid"}
+    engine = client.app.state.engine
+    assert client.post("/v1/admin/processes/ranepa_public/enable", headers=owner).status_code == 202
+    assert client.post("/v1/admin/processes/ranepa_lms/disable", headers=owner).status_code == 202
+
+    async def exercise():
+        await acknowledge_ranepa_modes(engine, settings, public_ready=False, lk_ready=False)
+        async with AsyncSession(engine) as db:
+            public = await db.get(BackgroundProcess, "ranepa_public")
+            assert public.enabled and public.status == "stopped"
+            assert public.applied_generation == public.generation
+        await acknowledge_ranepa_modes(engine, settings, public_ready=True, lk_ready=False)
+        async with AsyncSession(engine) as db:
+            public = await db.get(BackgroundProcess, "ranepa_public")
+            lms = await db.get(BackgroundProcess, "ranepa_lms")
+            assert public.status == "running"
+            assert not lms.enabled and lms.status == "stopped"
+            assert lms.applied_generation == lms.generation
+
+    asyncio.run(exercise())

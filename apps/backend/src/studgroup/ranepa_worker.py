@@ -28,7 +28,8 @@ from studgroup.models import (
     User,
     UserProfile,
 )
-from studgroup.process_runtime import ProcessGate, read_intent
+from studgroup.process_control import process_override
+from studgroup.process_runtime import ProcessGate, acknowledge_ranepa_modes, read_intent
 from studgroup.ranepa_browser import (
     BrowserResult,
     browser_trace,
@@ -69,11 +70,14 @@ from studgroup.ranepa_live_progress import live_progress
 from studgroup.ranepa_login import normalize_sdo_login
 from studgroup.ranepa_manual_captcha import offer_manual_captcha
 from studgroup.ranepa_materialization import materialize_verified_facts
-from studgroup.ranepa_personal import enrich_personal_links, remember_personal
+from studgroup.ranepa_personal import assert_account_epoch, enrich_personal_links, remember_personal
+from studgroup.ranepa_probe import SourceAccessError
 from studgroup.ranepa_proxy import current_proxy_url, playwright_proxy_settings
+from studgroup.ranepa_public import discover_public_group, read_public_browser
 from studgroup.ranepa_retention import prune_expired_schedule
 from studgroup.ranepa_rotate import _read_original_halves, solve_rotating_halves
 from studgroup.ranepa_schedule import WeekSnapshot
+from studgroup.ranepa_storage import claim_public_group, finish_public_group
 from studgroup.ranepa_worker_health import heartbeat
 from studgroup.urgent_sdo import (
     active_run,
@@ -188,6 +192,8 @@ async def collect_bounded(
     manual_captcha=None,
     series_id=None,
     first_week_anchor=None,
+    lms_enrichment_enabled=True,
+    account_identity=None,
 ):
     token = browser_trace.set(trace)
     try:
@@ -213,6 +219,8 @@ async def collect_bounded(
                 manual_captcha=manual_captcha,
                 series_id=series_id,
                 first_week_anchor=first_week_anchor,
+                lms_enrichment_enabled=lms_enrichment_enabled,
+                account_identity=account_identity,
             )
     except TimeoutError:
         if trace is not None:
@@ -442,6 +450,11 @@ async def _process_one(
             return "failed"
         code = group.academic_group_code
         credential_id = profile.sdu_credential_id
+        account_identity = (credential_id, profile.sdu_account_epoch)
+        lms_override = await process_override(db, "ranepa_lms")
+        lms_enrichment_enabled = (
+            settings.ranepa_lms_enrichment_enabled if lms_override is None else lms_override
+        )
         await db.commit()
     async with live_progress(
         engine,
@@ -565,6 +578,8 @@ async def _process_one(
                     stats=account_stats,
                     series_id=series_id,
                     first_week_anchor=group.first_week_anchor,
+                    lms_enrichment_enabled=lms_enrichment_enabled,
+                    account_identity=account_identity,
                     on_captcha=on_captcha
                     if pilot_group_id is not None
                     and settings.ranepa_crawl_notify_captcha_seen_enabled
@@ -720,6 +735,8 @@ async def _collect(
     manual_captcha=None,
     series_id=None,
     first_week_anchor=None,
+    lms_enrichment_enabled=True,
+    account_identity=None,
 ):
     try:
         async with async_playwright() as playwright:
@@ -951,6 +968,7 @@ async def _collect(
                     ]
                     if trace is not None:
                         trace.record("week_requested")
+                    week_read_started = datetime.now(UTC)
 
                     async def read_and_resolve_week(
                         target_monday=week_start, allow_empty=not expected
@@ -1066,6 +1084,7 @@ async def _collect(
                     # Optional SDO link enrichment remains a separate transaction.
                     async with AsyncSession(engine) as db:
                         try:
+                            await assert_account_epoch(db, user_id, account_identity)
                             await remember_personal(
                                 db,
                                 group_id,
@@ -1073,6 +1092,7 @@ async def _collect(
                                 result.snapshot,
                                 group_identity_verified=True,
                                 source_complete=True,
+                                checked_at=week_read_started,
                             )
                             await materialize_verified_facts(
                                 db, group_id, user_id, result.snapshot.week_start
@@ -1086,10 +1106,15 @@ async def _collect(
                     if stats is not None:
                         stats.saved_weeks += 1
                         stats.saved_lessons += len(actual)
+                    if not lms_enrichment_enabled:
+                        # Keep verified account-local schedule and existing cached links.
+                        # Neither peer link reuse nor Moodle navigation runs in LK-only mode.
+                        continue
                     enrichment_result = result
                     if series_id is not None:
                         try:
                             async with AsyncSession(engine) as db:
+                                await assert_account_epoch(db, user_id, account_identity)
                                 reused = await reuse_common_links(
                                     db, group_id, user_id, week_start, series_id
                                 )
@@ -1189,6 +1214,7 @@ async def _collect(
                             trace.record("sdo_exits_finished")
                         if result.snapshot.lessons and (links or link_states or courses):
                             async with AsyncSession(engine) as db:
+                                await assert_account_epoch(db, user_id, account_identity)
                                 await enrich_personal_links(
                                     db,
                                     group_id,
@@ -1218,6 +1244,7 @@ async def _collect(
                     if result.snapshot.lessons:
                         try:
                             async with AsyncSession(engine) as db:
+                                await assert_account_epoch(db, user_id, account_identity)
                                 await materialize_verified_facts(
                                     db, group_id, user_id, result.snapshot.week_start
                                 )
@@ -1295,6 +1322,57 @@ def autonomous_captcha_budget(settings: Settings):
     return CaptchaBudget(None)
 
 
+async def scan_public_once(engine, today, settings=None):
+    """One public group browser operation, mutually exclusive with an LK lease."""
+    async with AsyncSession(engine) as db:
+        if settings is not None:
+            master = await process_override(db, "sdo")
+            public = await process_override(db, "ranepa_public")
+            if not (settings.ranepa_crawl_enabled if master is None else master) or not (
+                settings.ranepa_public_scan_enabled if public is None else public
+            ):
+                return "idle"
+        target = await claim_public_group(db)
+        await db.commit()
+    if target is None:
+        return "idle"
+    group_id, code, group_uuid, token = target
+    error = None
+    weeks = ()
+    try:
+        async with asyncio.timeout(90), async_playwright() as playwright:
+            browser = await playwright.chromium.launch(headless=True)
+            try:
+                proxy = current_proxy_url()
+                context = await browser.new_context(
+                    locale="ru-RU",
+                    timezone_id="Europe/Moscow",
+                    **({"proxy": playwright_proxy_settings(proxy)} if proxy else {}),
+                )
+                page = await context.new_page()
+                if group_uuid is None:
+                    group_uuid = await discover_public_group(page, code)
+                weeks = await read_public_browser(page, code, group_uuid, today)
+            finally:
+                await browser.close()
+    except SourceAccessError as failure:
+        error = str(failure)
+    except (TimeoutError, PlaywrightError):
+        error = "source_unavailable"
+    except Exception:  # noqa: BLE001 -- never publish an unverified result or raw exception
+        error = "public_internal"
+    async with AsyncSession(engine) as db:
+        try:
+            finished = await finish_public_group(
+                db, group_id, code, token, group_uuid=group_uuid, weeks=weeks, error=error
+            )
+            await db.commit()
+        except Exception:  # noqa: BLE001 -- incomplete transaction must not publish
+            await db.rollback()
+            return "public_failed"
+    return "public_updated" if finished and error is None else "public_failed"
+
+
 async def run_forever(settings: Settings):
     warn_if_unconfigured(settings)
     captcha_budget = autonomous_captcha_budget(settings)
@@ -1322,8 +1400,25 @@ async def run_forever(settings: Settings):
             wake = None
             try:
                 generation = await gate.begin()
-                if generation is None and gate.reported_status == "stopped":
+                # Public timetable does not need student credentials. Keep the
+                # same master switch, approval and durable browser lease.
+                public_ready = bool(
+                    gate.intent
+                    and gate.intent.enabled
+                    and legal_ready(settings)
+                    and settings.ranepa_access_approved
+                )
+                modes = await acknowledge_ranepa_modes(
+                    engine, settings, public_ready=public_ready, lk_ready=generation is not None
+                )
+                if generation is None:
                     heartbeat()
+                    if public_ready and modes["ranepa_public"].enabled:
+                        await scan_public_once(
+                            engine, datetime.now(ZoneInfo("Europe/Moscow")).date(), settings
+                        )
+                        heartbeat()
+                        delay = 15
                 if generation is not None:
                     heartbeat()
                     today = datetime.now(ZoneInfo("Europe/Moscow")).date()
@@ -1357,6 +1452,23 @@ async def run_forever(settings: Settings):
                         engine, settings, today, captcha_budget=captcha_budget
                     )
                     await finalize_urgent(engine, settings)
+                    # LK owns the browser while its queue has due accounts. Public
+                    # work happens only at an idle safe point of the same worker.
+                    if (
+                        status in {"idle", "paused"}
+                        and (
+                            await read_intent(
+                                engine, "ranepa_public", settings.ranepa_public_scan_enabled
+                            )
+                        ).enabled
+                        and not await active_run(engine)
+                        and (
+                            await read_intent(engine, "sdo", settings.ranepa_crawl_enabled)
+                        ).enabled
+                    ):
+                        public_status = await scan_public_once(engine, today, settings)
+                        if public_status != "idle" and status != "paused":
+                            status = public_status
                     heartbeat()
                     if status == "paused":
                         await gate.failed(generation, "captcha_guard_paused")
@@ -1373,6 +1485,8 @@ async def run_forever(settings: Settings):
                     delay = (
                         15
                         if status == "idle"
+                        else 15
+                        if status == "paused" and modes["ranepa_public"].enabled
                         else 300
                         if status == "paused"
                         else settings.ranepa_crawl_pause_seconds
@@ -1433,7 +1547,7 @@ async def run_batch(
     """Process a bounded shift or one owner-approved full rescan.
 
     The full rescan targets a fixed snapshot of consented accounts, once each.
-    Normal shifts keep the durable 24-hour per-account cooldown.
+    Normal shifts keep the durable 12-hour per-account cooldown.
     """
     if not settings.ranepa_crawl_enabled:
         return 0

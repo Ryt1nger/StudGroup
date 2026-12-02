@@ -84,7 +84,7 @@ function Event({ lesson, timeZone, nowMs, isToday, timelineY }: { lesson: Lesson
       state={{ lesson, timeZone }}
       title={lesson.subject}
       when={`${from} – ${to}`}
-      meta={[online ? 'Онлайн' : lesson.location, lesson.teacher].filter(Boolean).join(' · ')}
+      meta={[lesson.schedule_source === 'lk_preliminary' ? 'Предварительно' : null, lesson.stream_label, online ? 'Онлайн' : lesson.location, lesson.teacher].filter(Boolean).join(' · ')}
       badge={joinNow ? <JoinBadge url={online} /> : null}
       accessory={online ? <i className="vid"><Ic name="video" size={14} /></i> : null}
     />
@@ -105,20 +105,22 @@ export function ScheduleScreen() {
   const query = useScheduleQuery(days[0]!, days[6]!, allowed);
   const ranepa = useRanepaFreshnessQuery(days[0]!, days[6]!, allowed);
   const freshness = ranepa.data;
-  const knownSourceCheck = useRef<string | null>(null);
+  const knownSourceCheck = useRef<{ week: string; revision: string } | null>(null);
+  const sourceWeek = days[0]!;
+  // A null timestamp is a valid baseline for an unconnected student. Public
+  // activation or rollback can also change the projection without advancing LK.
+  const sourceRevision = freshness
+    ? JSON.stringify([freshness.last_success_at ?? null, freshness.complete, freshness.lessons])
+    : null;
 
-  // The queue acknowledgment is not a finished crawl. When a worker writes
-  // fresher source data, automatically update the visible calendar.
   useEffect(() => {
-    const checked = freshness?.last_success_at;
-    if (!checked) return;
-    if (knownSourceCheck.current === null) {
-      knownSourceCheck.current = checked;
-    } else if (knownSourceCheck.current !== checked) {
-      knownSourceCheck.current = checked;
+    if (sourceRevision === null) return;
+    const previous = knownSourceCheck.current;
+    knownSourceCheck.current = { week: sourceWeek, revision: sourceRevision };
+    if (previous?.week === sourceWeek && previous.revision !== sourceRevision) {
       void query.refetch();
     }
-  }, [freshness?.last_success_at, query.refetch]);
+  }, [sourceWeek, sourceRevision, query.refetch]);
 
   const features = useEventCapabilities();
   const groupEvents = useGroupEvents({ start: days[0]!, end: days[6]! });
@@ -132,7 +134,7 @@ export function ScheduleScreen() {
   const key = selected >= 0 ? selectedKey : days[0]!;
   const lessons = data ? lessonsOfDay(data.lessons, key, timeZone) : [];
   const lessonSignature = lessons.map((lesson) =>
-    [lesson.id, lesson.starts_at, lesson.ends_at, lesson.subject, lesson.location, lesson.teacher, lesson.online_url].join(':'),
+    [lesson.id, lesson.starts_at, lesson.ends_at, lesson.subject, lesson.location, lesson.teacher, lesson.online_url, lesson.schedule_source, lesson.stream_label].join(':'),
   ).join('|');
   const expansions = layout.key === key ? layout.expansions : [];
   const timelineY = (minute: number) => scheduleY(minute, PX, expansions);

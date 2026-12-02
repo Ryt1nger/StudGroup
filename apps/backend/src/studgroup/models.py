@@ -62,10 +62,12 @@ class GroupScheduleSource(Base):
     last_success_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_error: Mapped[str | None] = mapped_column(String(80))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    scan_claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    scan_token: Mapped[uuid.UUID | None] = mapped_column(Uuid)
 
 
 class GroupScheduleSnapshot(Base):
-    """An isolated university schedule snapshot; never directly projected into live lessons."""
+    """A public group snapshot; only proven complete coverage may be projected."""
 
     __tablename__ = "group_schedule_snapshots"
     group_id: Mapped[uuid.UUID] = mapped_column(
@@ -76,6 +78,7 @@ class GroupScheduleSnapshot(Base):
     data_digest: Mapped[str] = mapped_column(String(64))
     rows_json: Mapped[str] = mapped_column(Text)
     checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    source_complete: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
 
 
 class GroupOfficialSubject(Base):
@@ -280,6 +283,8 @@ class UserProfile(Base):
     sdu_password_encrypted: Mapped[str | None] = mapped_column(Text)
     # Opaque pointer only. The login and ciphertext live in YDB after cutover.
     sdu_credential_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    # Account lifecycle fence: a late read must not repopulate revoked/replaced data.
+    sdu_account_epoch: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     sdu_setup_skipped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # One-time, server-side first-visit announcement receipt (shared across devices).
     sdo_launch_prompt_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -327,6 +332,8 @@ class Membership(Base):
     group_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("groups.id", ondelete="CASCADE"))
     role: Mapped[str] = mapped_column(String(16))
     status: Mapped[str] = mapped_column(String(16))
+    # Account-local, server-managed elective/stream memory; never a manual choice.
+    ranepa_choice_memory: Mapped[str | None] = mapped_column(Text)
 
 
 class SubjectSplit(Base):
@@ -1545,7 +1552,7 @@ class BackgroundProcess(Base):
     __tablename__ = "background_processes"
     __table_args__ = (
         CheckConstraint(
-            "name IN ('ai', 'sdo', 'telegram_outbox', 'scheduler')",
+            "name IN ('ai', 'sdo', 'telegram_outbox', 'scheduler', 'ranepa_public', 'ranepa_lms')",
             name="background_process_name",
         ),
     )

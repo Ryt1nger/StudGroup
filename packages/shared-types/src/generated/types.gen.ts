@@ -205,6 +205,18 @@ export type LessonOccurrence = {
      * Optional verified Moodle course for an SDO lesson; does not imply a confirmed meeting URL.
      */
     course_url?: string | null;
+    /**
+     * Publicly confirmed or preliminary personal-cabinet timetable.
+     */
+    schedule_source?: 'public' | 'lk_preliminary';
+    /**
+     * Verified account-local elective or stream label.
+     */
+    stream_label?: string;
+    /**
+     * Personalization restored from the last verified account-local choice.
+     */
+    personalization_source?: 'memory';
 };
 
 export type SessionBootstrapRequest = {

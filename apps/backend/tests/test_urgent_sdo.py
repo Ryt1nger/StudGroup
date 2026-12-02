@@ -66,7 +66,7 @@ def test_urgent_replaces_regular_cooldown_and_reschedules_from_new_claim(client,
                 attempts=1,
                 created_at=now - timedelta(days=1),
                 finished_at=now,
-                next_attempt_at=now + timedelta(hours=6),
+                next_attempt_at=now + timedelta(hours=12),
             )
             db.add(job)
             await db.commit()
@@ -91,7 +91,7 @@ def test_urgent_replaces_regular_cooldown_and_reschedules_from_new_claim(client,
             assert await finish(
                 db, job.id, job.group_id, job.user_id, now=now + timedelta(minutes=5)
             )
-            assert job.next_attempt_at == now + timedelta(hours=6)
+            assert job.next_attempt_at == now + timedelta(hours=12)
             await db.commit()
         await finalize_urgent(engine, settings)
 
@@ -441,7 +441,7 @@ def test_urgent_primary_ignores_old_timers_after_replacement(client, monkeypatch
                 assert await finish(
                     db, job.id, job.group_id, job.user_id, now=claim_time + timedelta(seconds=10)
                 )
-                assert job.next_attempt_at == claim_time + timedelta(hours=6)
+                assert job.next_attempt_at == claim_time + timedelta(hours=12)
                 await db.commit()
             assert first_user in claimed_users
             assert claimed_users == {c.user_id for c in candidates_list[:2]}

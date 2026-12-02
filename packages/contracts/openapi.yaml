@@ -2029,6 +2029,17 @@ components:
           type: [string, "null"]
           format: uri
           description: Optional verified Moodle course for an SDO lesson; does not imply a confirmed meeting URL.
+        schedule_source:
+          type: string
+          enum: [public, lk_preliminary]
+          description: Publicly confirmed or preliminary personal-cabinet timetable.
+        stream_label:
+          type: string
+          description: Verified account-local elective or stream label.
+        personalization_source:
+          type: string
+          enum: [memory]
+          description: Personalization restored from the last verified account-local choice.
     SessionBootstrapRequest:
       type: object
       additionalProperties: false

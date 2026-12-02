@@ -14,7 +14,7 @@ from studgroup.models import Group, RanepaCrawlJob, UserProfile
 from studgroup.profile import current
 from studgroup.ranepa_crawl_jobs import REFRESH, enqueue_week
 from studgroup.ranepa_crawl_plan import CrawlCandidate
-from studgroup.ranepa_personal import personal_with_group_fallback
+from studgroup.ranepa_personal import personal_student_rows, personal_with_group_fallback
 
 router = APIRouter(prefix="/v1")
 
@@ -32,6 +32,24 @@ async def my_ranepa_schedule(
         response = await personal_with_group_fallback(db, group.id, user.id, start, end)
     except ValueError:
         raise ApiError("invalid_request", "Выберите период до 32 дней", 422) from None
+    response["lessons"] = [
+        {
+            key: value
+            for key, value in row.items()
+            if key
+            not in {
+                "personal_verified",
+                "personal_complete",
+                "choice_generic",
+                "choice_slot",
+                "personal_only",
+            }
+        }
+        for row in personal_student_rows(response)
+    ]
+    response.pop("choice_subjects", None)
+    response.pop("choice_memory", None)
+    response.pop("public_covered_dates", None)
     profile = await db.get(UserProfile, user.id)
     response["account_connected"] = bool(
         profile and profile.sdu_credential_id and group.academic_group_code
@@ -103,7 +121,7 @@ async def request_ranepa_refresh(
             "next_attempt_at": existing.next_attempt_at,
             "queued": True,
         }
-    # A manual button cannot bypass the account-wide six-hour throttle.
+    # A manual button cannot bypass the account-wide twelve-hour throttle.
     if existing is not None and existing.finished_at is not None:
         finished = existing.finished_at
         if finished.tzinfo is None:

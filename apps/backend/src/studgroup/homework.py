@@ -38,6 +38,7 @@ from studgroup.models import (
     WebSession,
 )
 from studgroup.pagination import decode_cursor, encode_cursor
+from studgroup.process_control import schedule_view_enabled
 from studgroup.schedule import next_lesson
 from studgroup.security import token_hash
 from studgroup.student_cards import enrich_homework, enrich_homework_batch
@@ -543,8 +544,14 @@ async def lesson_subject(
     request: Request,
     authorization: str = Header(),
 ):
-    if lesson_id.startswith("ranepa:") and request.app.state.settings.ranepa_schedule_view_enabled:
-        from studgroup.ranepa_personal import personal_with_group_fallback, schedule_projection
+    view_enabled = bool(
+        group.academic_group_code and await schedule_view_enabled(db, request.app.state.settings)
+    )
+    if lesson_id.startswith("ranepa:") and view_enabled:
+        from studgroup.ranepa_personal import (
+            personal_with_group_fallback,
+            schedule_with_group_fallback,
+        )
 
         try:
             lesson_day = date.fromisoformat(lesson_id.split(":", 2)[1])
@@ -553,7 +560,10 @@ async def lesson_subject(
         personal = await personal_with_group_fallback(
             db, group.id, await user_id(db, authorization), lesson_day, lesson_day
         )
-        calendar = schedule_projection(personal, group)
+        published = await schedule_data(lesson_day, lesson_day, group, db)
+        hidden = await subgroups.hidden(db, group.id, await user_id(db, authorization))
+        published["lessons"] = subgroups.visible_lessons(published["lessons"], hidden)
+        calendar = schedule_with_group_fallback(personal, published, group)
         lesson = next((item for item in calendar["lessons"] if item["id"] == lesson_id), None)
         if lesson is None:
             raise ApiError("not_found", "Пара не найдена", 404)
@@ -577,6 +587,19 @@ async def lesson_subject(
         if exception:
             lesson_day = utc(exception.starts_at).astimezone(ZoneInfo(group.timezone)).date()
         calendar = await schedule_data(lesson_day, lesson_day, group, db)
+        if view_enabled:
+            from studgroup.ranepa_personal import (
+                personal_with_group_fallback,
+                schedule_with_group_fallback,
+            )
+
+            user = await user_id(db, authorization)
+            hidden = await subgroups.hidden(db, group.id, user)
+            calendar["lessons"] = subgroups.visible_lessons(calendar["lessons"], hidden)
+            personal = await personal_with_group_fallback(
+                db, group.id, user, lesson_day, lesson_day
+            )
+            calendar = schedule_with_group_fallback(personal, calendar, group)
         lesson = next((item for item in calendar["lessons"] if item["id"] == lesson_id), None)
         if lesson is None:
             raise ApiError("not_found", "Пара не найдена", 404)
@@ -728,10 +751,12 @@ async def today(
         .limit(1)
     )
     personal_enabled = bool(
-        request.app.state.settings.ranepa_schedule_view_enabled and group.academic_group_code
+        group.academic_group_code and await schedule_view_enabled(db, request.app.state.settings)
     )
     end_date = selected_date if day == "tomorrow" else current_date + timedelta(days=31)
     published = await schedule_data(selected_date, end_date, group, db)
+    # Preserve the legacy editor calendar's subgroup visibility until the
+    # verified public snapshot is connected as the group-wide input.
     published["lessons"] = subgroups.visible_lessons(published["lessons"], hidden)
     coverage = await db.scalar(
         select(SchedulePattern.id)
