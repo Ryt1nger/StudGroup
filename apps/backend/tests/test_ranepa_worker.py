@@ -960,7 +960,7 @@ def test_three_rucaptcha_attempts_precede_owner_fallback(
 
 
 @pytest.mark.parametrize(
-    "state", ["ambiguous", "identity_missing", "captcha_required", "lms_disabled"]
+    "state", ["ambiguous", "identity_missing", "captcha_required", "lms_disabled", "lk_partial"]
 )
 def test_worker_persists_verified_schedule_without_mocking_writer(tmp_path, monkeypatch, state):
     """The browser is fake, but the SQLAlchemy snapshot writer is real."""
@@ -996,9 +996,13 @@ def test_worker_persists_verified_schedule_without_mocking_writer(tmp_path, monk
                 )
                 await db.commit()
 
+            class FakePage:
+                async def wait_for_timeout(self, _milliseconds):
+                    pass
+
             class FakeContext:
                 async def new_page(self):
-                    return SimpleNamespace()
+                    return FakePage()
 
             class FakeBrowser:
                 async def new_context(self, **kwargs):
@@ -1037,6 +1041,24 @@ def test_worker_persists_verified_schedule_without_mocking_writer(tmp_path, monk
                 )
 
             async def read(_page, _login, _password, code, start, *, allow_empty=False):
+                if state == "lk_partial" and start == monday + timedelta(weeks=5):
+                    # An independent API-style session can already read five
+                    # committed weeks before this account or any batch finishes.
+                    from studgroup.ranepa_personal import (
+                        personal_student_rows,
+                        personal_with_group_fallback,
+                    )
+
+                    async with AsyncSession(engine) as reader:
+                        snapshots = (await reader.scalars(select(RanepaPersonalSnapshot))).all()
+                        assert len(snapshots) == 5
+                        personal = await personal_with_group_fallback(
+                            reader, group_id, user_id, monday, monday + timedelta(days=6)
+                        )
+                        assert [row["subject"] for row in personal_student_rows(personal)] == [
+                            "История"
+                        ]
+                    return SimpleNamespace(status="source_unavailable", snapshot=None)
                 lesson = ExternalLesson(
                     day=start,
                     starts=time(9),
@@ -1051,7 +1073,7 @@ def test_worker_persists_verified_schedule_without_mocking_writer(tmp_path, monk
                 )
 
             async def exits(_context, result, *_args, **_kwargs):
-                assert state != "lms_disabled"
+                assert state not in {"lms_disabled", "lk_partial"}
                 lesson = result.snapshot.lessons[0]
                 key = (
                     lesson.day.isoformat(),
@@ -1075,9 +1097,10 @@ def test_worker_persists_verified_schedule_without_mocking_writer(tmp_path, monk
                 "test",
                 "test",
                 date(2026, 11, 16),
-                lms_enrichment_enabled=state != "lms_disabled",
+                lms_enrichment_enabled=state not in {"lms_disabled", "lk_partial"},
             )
-            assert outcome == ("captcha" if state == "captcha_required" else None)
+            expected = {"captcha_required": "captcha", "lk_partial": "source_unavailable"}
+            assert outcome == expected.get(state)
             async with AsyncSession(engine) as db:
                 stored = await db.get(RanepaPersonalSnapshot, (group_id, user_id, monday))
                 assert stored is not None and stored.identity_verified is True
@@ -1086,11 +1109,11 @@ def test_worker_persists_verified_schedule_without_mocking_writer(tmp_path, monk
                 rows = json.loads(stored.rows_json)
                 assert len(rows) == 1
                 assert rows[0]["link_state"] == (
-                    "not_checked" if state == "lms_disabled" else state
+                    "not_checked" if state in {"lms_disabled", "lk_partial"} else state
                 )
-                if state == "lms_disabled":
+                if state in {"lms_disabled", "lk_partial"}:
                     snapshots = (await db.scalars(select(RanepaPersonalSnapshot))).all()
-                    assert len(snapshots) == 6
+                    assert len(snapshots) == (5 if state == "lk_partial" else 6)
         finally:
             await engine.dispose()
 

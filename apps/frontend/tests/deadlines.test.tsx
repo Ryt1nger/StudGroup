@@ -31,7 +31,7 @@ describe('important deadlines', () => {
         date_hint: 'Период 10–15 октября. Срок сдачи уточняется.', needs_clarification: true, source_message_ids: [3636],
     };
     server.use(
-      http.get(`${API}/deadlines`, () => HttpResponse.json({ generated_at: new Date().toISOString(), group_timezone: 'Europe/Moscow', items: [event] })),
+      http.get(`${API}/deadlines`, () => HttpResponse.json({ generated_at: '2026-10-10T09:00:00+03:00', group_timezone: 'Europe/Moscow', items: [event] })),
       http.get(`${API}/deadlines/:id`, () => HttpResponse.json({ generated_at: new Date().toISOString(), group_timezone: 'Europe/Moscow', item: event })),
     );
     renderApp({ route: '/deadlines' });
@@ -49,4 +49,22 @@ describe('important deadlines', () => {
     await userEvent.click(screen.getByRole('link', { name: 'Назад' }));
     expect(await screen.findByRole('button', { name: 'Актуальные' })).toBeInTheDocument();
   });
+});
+
+
+it('filters expired cached academic events from the active view and keeps them in archive', async () => {
+  useScenario();
+  const item = {
+    id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', kind: 'control_point', subject: 'История',
+    title: 'Завершённое событие', description: 'Проверка', deadline_at: '2026-11-15T10:00:00+03:00',
+    date_only: false, needs_clarification: false, source_message_ids: [],
+  };
+  server.use(http.get(`${API}/deadlines`, () => HttpResponse.json({
+    generated_at: '2026-12-02T18:08:00+03:00', group_timezone: 'Europe/Moscow', items: [item],
+  })));
+  renderApp({ route: '/deadlines' });
+  expect(await screen.findByText('Дедлайнов пока нет')).toBeInTheDocument();
+  expect(screen.queryByText(item.title)).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', { name: 'Архив' }));
+  expect(await screen.findByText(item.title)).toBeInTheDocument();
 });

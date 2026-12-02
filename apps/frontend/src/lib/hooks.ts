@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 
 function subscribeOnline(callback: () => void) {
   window.addEventListener('online', callback);
@@ -32,4 +32,21 @@ export function useServerNow(serverTimeIso: string | undefined, receivedAtMs: nu
   if (!serverTimeIso) return deviceNow;
   const offset = Date.parse(serverTimeIso) - receivedAtMs;
   return deviceNow + offset;
+}
+
+
+/** Refresh both list variants once when a cached active card crosses its expiry.
+ * Do not loop if an offline/stale response still contains the same expired cards.
+ */
+export function useExpiredListRefresh(signature: string, refresh: () => void): void {
+  const refreshed = useRef('');
+  useEffect(() => {
+    if (!signature) {
+      refreshed.current = '';
+      return;
+    }
+    if (refreshed.current === signature) return;
+    refreshed.current = signature;
+    refresh();
+  }, [signature, refresh]);
 }

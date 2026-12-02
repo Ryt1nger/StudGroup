@@ -1,5 +1,6 @@
 import { Link, useParams, useSearchParams } from 'react-router';
-import { useServerNow } from '../../lib/hooks';
+import { useQueryClient } from '@tanstack/react-query';
+import { useExpiredListRefresh, useServerNow } from '../../lib/hooks';
 import { useSessionServerNow } from '../../session/SessionProvider';
 import { useGroupTimeZone } from '../../session/useGroupTimeZone';
 import { BackTop, SectionTop } from '../../shell/TopBar';
@@ -19,12 +20,19 @@ export function EventsScreen() {
   const history = params.get('history') === '1';
   const query = useGroupEvents({ history });
   const timeZone = useGroupTimeZone();
-  const deviceTick = useServerNow(undefined, 0);
+  const deviceTick = useServerNow(undefined, 0, 1000);
   const serverNow = useSessionServerNow();
   const nowMs = serverNow() ?? deviceTick;
-  const items = (query.data?.events ?? []).filter(
-    (item) => !history || eventInHistory(item, nowMs, timeZone),
+  const queryClient = useQueryClient();
+  const rows = query.data?.events ?? [];
+  const expired = rows.filter((item) => eventInHistory(item, nowMs, timeZone));
+  // Cached active responses can outlive an event. Hide it at the deadline even
+  // before the refetch completes, and refresh the retained history as well.
+  useExpiredListRefresh(
+    !history ? expired.map((item) => item.id).sort().join(',') : '',
+    () => { void queryClient.invalidateQueries({ queryKey: ['group-events'] }); },
   );
+  const items = history ? expired : rows.filter((item) => !eventInHistory(item, nowMs, timeZone));
   return (
     <>
       <SectionTop title="События" />
