@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import type { LessonOccurrence, PublishedEvent } from '@studgroup/shared-types';
 import { useRanepaFreshnessQuery, useScheduleQuery } from '../../api/queries';
@@ -103,8 +103,7 @@ export function ScheduleScreen() {
   const days = weekKeys(displayedWeek);
   const selected = days.indexOf(selectedKey);
   const query = useScheduleQuery(days[0]!, days[6]!, allowed);
-  const ranepa = useRanepaFreshnessQuery(days[0]!, days[6]!, allowed);
-  const freshness = ranepa.data;
+  useRanepaFreshnessQuery(days[0]!, days[6]!, allowed);
   const features = useEventCapabilities();
   const groupEvents = useGroupEvents({ start: days[0]!, end: days[6]! });
   const eventItems = groupEvents.data?.events ?? NO_EVENTS;
