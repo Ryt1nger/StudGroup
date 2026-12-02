@@ -496,8 +496,10 @@ async def notify_account_crawl_result(
                         f"Студент: {name} · группа: {telegram_group}.",
                         f"Учётка: {str(user_id)[:8]}. Попытка: {attempt}.",
                         outcome,
-                        f"Сохранено недель: {observation.saved_weeks}; "
-                        f"занятий: {observation.saved_lessons}.",
+                        (
+                            f"Сохранено недель: {observation.saved_weeks}; "
+                            f"занятий: {observation.saved_lessons}."
+                        ),
                         "СДО/LMS: выключено.",
                     ]
                 )

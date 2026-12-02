@@ -1356,3 +1356,13 @@ def test_account_timeout_preserves_complete_snapshots(monkeypatch):
         )
     )
     assert result == "source_unavailable"
+
+
+@pytest.mark.parametrize("weekday", range(7))
+def test_lk_only_month_horizon_is_minimal_and_covers_thirty_days(weekday):
+    monday = date(2026, 11, 30)
+    today = monday + timedelta(days=weekday)
+    weeks = ranepa_worker.lk_week_count(today)
+    assert weeks in {5, 6}
+    assert monday + timedelta(days=7 * weeks - 1) >= today + timedelta(days=30)
+    assert monday + timedelta(days=7 * (weeks - 1) - 1) < today + timedelta(days=30)

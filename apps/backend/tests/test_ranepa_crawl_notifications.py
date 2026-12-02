@@ -880,10 +880,19 @@ def test_lk_only_notice_reports_schedule_success_and_duration_without_lms_warnin
                 await conn.run_sync(Base.metadata.create_all)
             job_id, user_id, group_id = uuid4(), uuid4(), uuid4()
             async with AsyncSession(engine) as db:
-                db.add(Group(id=group_id, name="Test", telegram_chat_id=-9001, timezone="Europe/Moscow"))
+                db.add(
+                    Group(id=group_id, name="Test", telegram_chat_id=-9001, timezone="Europe/Moscow")
+                )
                 db.add(User(id=user_id, telegram_user_id=9001, display_name="Test"))
                 await db.flush()
-                db.add(RanepaCrawlJob(id=job_id, group_id=group_id, user_id=user_id, week_start=date(2026, 12, 1)))
+                db.add(
+                    RanepaCrawlJob(
+                        id=job_id,
+                        group_id=group_id,
+                        user_id=user_id,
+                        week_start=date(2026, 12, 1),
+                    )
+                )
                 await db.flush()
                 clock = [0.0]
                 trace = CrawlTrace(clock=lambda: clock[0])
@@ -899,13 +908,24 @@ def test_lk_only_notice_reports_schedule_success_and_duration_without_lms_warnin
                 engine, owner_id=915, dedup_key="test-public-start", message="Повтор"
             )
             assert await notify_account_crawl_result(
-                engine, owner_id=915, job_id=job_id, attempt=1, user_id=user_id,
-                group_code="A-001", student_name="Test", failure_code=None, stats=stats
+                engine,
+                owner_id=915,
+                job_id=job_id,
+                attempt=1,
+                user_id=user_id,
+                group_code="A-001",
+                student_name="Test",
+                failure_code=None,
+                stats=stats,
             )
             async with AsyncSession(engine) as db:
-                messages = [json.loads(row.payload) for row in (await db.scalars(select(BotOutbox))).all()]
+                messages = [
+                    json.loads(row.payload) for row in (await db.scalars(select(BotOutbox))).all()
+                ]
                 assert all(message["chat_id"] == 915 for message in messages)
-                notice = next(message["text"] for message in messages if "прогон ЛК" in message["text"])
+                notice = next(
+                    message["text"] for message in messages if "прогон ЛК" in message["text"]
+                )
                 assert "✅" in notice and "3 мин 00 сек" in notice
                 assert "СДО/LMS: выключено" in notice
                 assert "данные СДО не извлечены" not in notice

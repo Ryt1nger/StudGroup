@@ -347,6 +347,12 @@ async def _process_one(
         student = await db.get(User, user_id)
         profile = await db.get(UserProfile, user_id)
         student_name = owner_student_name(student, profile)
+        lms_override = await process_override(db, "ranepa_lms")
+        lms_enrichment_enabled = (
+            settings.ranepa_lms_enrichment_enabled if lms_override is None else lms_override
+        )
+        if trace is not None:
+            trace.lk_only = not lms_enrichment_enabled
 
         async def notify_finalized_attempt(
             failure_code: str | None, *, detail: str | None = None
@@ -429,7 +435,9 @@ async def _process_one(
                         attempt=attempt,
                         failure_code="login_failed",
                         stats=account_stats,
-                        notification_pending=settings.ranepa_crawl_notify_account_results_enabled,
+                        notification_pending=(
+                            settings.ranepa_crawl_notify_account_results_enabled or trace.lk_only
+                        ),
                     )
                 )
             await db.commit()
@@ -454,12 +462,6 @@ async def _process_one(
         code = group.academic_group_code
         credential_id = profile.sdu_credential_id
         account_identity = (credential_id, profile.sdu_account_epoch)
-        lms_override = await process_override(db, "ranepa_lms")
-        lms_enrichment_enabled = (
-            settings.ranepa_lms_enrichment_enabled if lms_override is None else lms_override
-        )
-        if trace is not None:
-            trace.lk_only = not lms_enrichment_enabled
         await db.commit()
     if not lms_enrichment_enabled:
         try:
@@ -734,6 +736,11 @@ async def _process_one(
     return "succeeded" if failure is None else "failed"
 
 
+def lk_week_count(today: date) -> int:
+    """Full weeks required to cover today through today + 30 inclusive."""
+    return (today.weekday() + 30) // 7 + 1
+
+
 async def _collect(
     engine,
     group_id,
@@ -968,9 +975,7 @@ async def _collect(
                 # The rolling month needs five or six complete weeks depending
                 # on weekday. Do not fetch a non-required, unpublished sixth
                 # week in LK-only mode and label a valid month a failure.
-                week_count = (
-                    6 if lms_enrichment_enabled else ((today + timedelta(days=30) - monday).days // 7 + 1)
-                )
+                week_count = 6 if lms_enrichment_enabled else lk_week_count(today)
                 for offset in range(week_count):
                     week_start = monday + timedelta(weeks=offset)
                     week_end = week_start + timedelta(days=6)
