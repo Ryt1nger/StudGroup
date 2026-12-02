@@ -914,3 +914,63 @@ def test_explicit_personal_only_provenance_never_materializes_to_peers(tmp_path)
             await engine.dispose()
 
     asyncio.run(scenario())
+
+
+def test_public_covered_lk_only_observation_is_not_shared(tmp_path):
+    from studgroup.ranepa_storage import configure_source, remember_snapshot
+
+    async def scenario():
+        engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/public-isolation.db")
+        try:
+            group_id, users, _, _ = await fixture(engine)
+            common = ExternalLesson(WEEK, time(9), time(10, 20), "Общий предмет")
+            extra = ExternalLesson(WEEK, time(14), time(15, 20), "Дополнительная дисциплина")
+            async with AsyncSession(engine) as db:
+                db.add(
+                    UserProfile(
+                        user_id=users[0], sdu_credential_id=UUID(int=1234), updated_at=CHECKED
+                    )
+                )
+                await db.flush()
+                await remember_personal(
+                    db,
+                    group_id,
+                    users[0],
+                    WeekSnapshot(CODE, WEEK, WEEK + timedelta(days=6), (common, extra)),
+                    group_identity_verified=True,
+                    source_complete=True,
+                    checked_at=CHECKED + timedelta(minutes=1),
+                )
+                source_uuid = UUID(int=4567)
+                source = await configure_source(db, group_id, CODE, source_uuid)
+                await remember_snapshot(
+                    db,
+                    group_id,
+                    WeekSnapshot(CODE, WEEK, WEEK + timedelta(days=6), (common,)),
+                    source_complete=True,
+                    expected_uuid=source_uuid,
+                    checked_at=CHECKED + timedelta(minutes=2),
+                )
+                source.sync_enabled = True
+                await db.flush()
+                # Read fallback before any materialization must also isolate the extra.
+                peer = await personal_with_group_fallback(db, group_id, users[1], WEEK, WEEK)
+                assert {row["subject"] for row in peer["lessons"]} == {common.subject}
+                await materialize_verified_facts(db, group_id, users[0], WEEK)
+                own = await personal_with_group_fallback(db, group_id, users[0], WEEK, WEEK)
+                assert {row["subject"] for row in own["lessons"]} == {common.subject, extra.subject}
+                assert (
+                    next(
+                        row["schedule_source"]
+                        for row in own["lessons"]
+                        if row["subject"] == extra.subject
+                    )
+                    == "lk_preliminary"
+                )
+                target = await db.get(RanepaPersonalSnapshot, (group_id, users[1], WEEK))
+                assert extra.subject not in target.rows_json
+                assert common.subject in target.rows_json
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())

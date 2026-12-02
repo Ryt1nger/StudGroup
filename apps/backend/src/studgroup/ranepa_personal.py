@@ -991,6 +991,12 @@ async def personal_period(db, group_id, user_id, start: date, end: date):
                             and lesson.get("source_scope") not in {"common", "subgroup"}
                         ),
                         "choice_generic": bool(lesson.get("choice_generic")),
+                        "personal_complete": bool(
+                            connected
+                            and row.identity_verified
+                            and row.source_complete
+                            and lesson.get("source_scope") not in {"common", "subgroup"}
+                        ),
                         **({"personal_only": True} if lesson.get("personal_only") else {}),
                         "source_split_id": lesson.get("source_split_id"),
                         "source_subgroup_id": lesson.get("source_subgroup_id"),
@@ -1127,6 +1133,10 @@ async def _personal_with_group_fallback(db, group_id, user_id, start: date, end:
             )
         )
     ).all()
+    public_rows, public_dates, _ = await verified_public_period_state(db, group_id, start, end)
+    public_days = set(public_dates)
+    configured = [split.subject_name for split in splits]
+    public_slots = {_choice_slot(row, configured) for row in public_rows}
     candidates = {}
     for source in peers:
         if source.week_start in own_weeks or source.user_id not in member_by_user:
@@ -1139,6 +1149,11 @@ async def _personal_with_group_fallback(db, group_id, user_id, start: date, end:
             if lesson.get("source_scope") in {"common", "subgroup"} or lesson.get("personal_only"):
                 continue
             if not start <= date.fromisoformat(lesson["day"]) <= end:
+                continue
+            if (
+                lesson["day"] in public_days
+                and _choice_slot(lesson, configured) not in public_slots
+            ):
                 continue
             split = _split_for_ranepa_subject(splits, lesson["subject"])
             # A peer can establish the time of a split/choice lesson, not
@@ -1214,7 +1229,8 @@ def overlay_verified_public(personal, public_rows, covered_dates):
 
     Input rows are normalized snapshot rows; only a caller with verified
     complete date coverage may supply covered_dates. Individual-only lessons
-    must have explicit provenance, not simply be absent in public data.
+    require explicit provenance to be treated as personal-only. Nonconflicting
+    complete own LK observations may remain preliminary, never authoritative.
     """
     dates = set(covered_dates)
     if not dates:
@@ -1227,19 +1243,38 @@ def overlay_verified_public(personal, public_rows, covered_dates):
     configured = personal.get("choice_subjects", ())
     own_rows = personal["lessons"]
     public_keys = {_choice_slot(row, configured) for row in public_rows}
-    result = [
-        {**row, "schedule_source": "lk_preliminary"}
-        for row in own_rows
-        if row["day"] not in dates
-        or (
-            row.get("personal_verified")
-            and row.get("personal_only")
-            and _choice_slot(row, configured) not in public_keys
-        )
-    ]
+    by_day = {}
+    for row in public_rows:
+        by_day.setdefault(row["day"], []).append(row)
 
-    def time_slot(row):
-        return (row["day"], row["starts"], row["ends"])
+    def retain_preliminary(row):
+        if row["day"] not in dates:
+            return True
+        if not row.get("personal_verified") or row.get("source_scope") in {"common", "subgroup"}:
+            return False
+        key = _choice_slot(row, configured)
+        if key in public_keys:
+            return False
+        if row.get("personal_only"):
+            return True
+        # The real LK has no individual-subject flag. A complete own read
+        # establishes an observation, not that the subject is personal-only.
+        # Keep a nonconflicting observation locally, never assert that it
+        # overrides the public schedule or resurrect a moved same-day lesson.
+        if not row.get("personal_complete") or row.get("choice_generic") or row.get("cancelled"):
+            return False
+        for common in by_day.get(row["day"], ()):
+            if _choice_name(common["subject"], configured) == key[-1]:
+                return False
+            if time.fromisoformat(row["starts"]) < time.fromisoformat(common["ends"]) and (
+                time.fromisoformat(common["starts"]) < time.fromisoformat(row["ends"])
+            ):
+                return False
+        return True
+
+    result = [
+        {**row, "schedule_source": "lk_preliminary"} for row in own_rows if retain_preliminary(row)
+    ]
 
     for row in public_rows:
         if row["day"] not in dates:
@@ -1253,37 +1288,10 @@ def overlay_verified_public(personal, public_rows, covered_dates):
             "course_url": None,
             "schedule_source": "public",
         }
-        # A visible "др. занятия" representative may hide the student's
-        # actual discipline. Do not expand the public variants; an exact,
-        # unique verified LK occurrence can resolve this slot instead.
-        if row.get("has_alternatives") and not row.get("cancelled"):
-            same_time_public = [item for item in public_rows if time_slot(item) == time_slot(row)]
-            same_time_own = [
-                item
-                for item in own_rows
-                if item.get("personal_verified")
-                and not item.get("choice_generic")
-                and not item.get("personal_only")
-                and not item.get("cancelled")
-                and time_slot(item) == time_slot(row)
-            ]
-            if len(same_time_public) == 1 and len(same_time_own) == 1:
-                own = same_time_own[0]
-                if _choice_slot(own, configured) != _choice_slot(base, configured):
-                    base.update(
-                        {
-                            field: own.get(field)
-                            for field in (
-                                "subject",
-                                "teacher",
-                                "room",
-                                "stream_label",
-                                "lesson_type",
-                            )
-                        }
-                    )
-                    base["personal_verified"] = True
-                    base["choice_generic"] = False
+        # A hidden alternative is not proof of a different subject. Keep the
+        # visible public subject and redact unverified variant details.
+        if row.get("has_alternatives"):
+            base["choice_generic"] = True
         key = _choice_slot(base, configured)
         if _choice_known(base, configured):
             base = {

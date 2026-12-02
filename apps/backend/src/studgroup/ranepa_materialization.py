@@ -19,6 +19,7 @@ from studgroup.models import (
     SubjectSplit,
 )
 from studgroup.ranepa_personal import (
+    _choice_slot,
     _safe_course,
     _safe_link,
     _split_for_ranepa_subject,
@@ -30,6 +31,7 @@ from studgroup.ranepa_schedule import (
     normalized,
     subgroup_choice_changed_since_check,
 )
+from studgroup.ranepa_storage import verified_public_period
 
 
 def _occurrence(row):
@@ -151,6 +153,12 @@ async def materialize_verified_facts(db, group_id, source_user_id, week_start, *
     now_dt = checked_at or datetime.now(UTC)
     now = now_dt.isoformat()
     source_at = source.checked_at.isoformat()
+    public_rows, public_dates = await verified_public_period(
+        db, group_id, week_start, source.week_end
+    )
+    public_days = set(public_dates)
+    configured = [split.subject_name for split in splits]
+    public_slots = {_choice_slot(row, configured) for row in public_rows}
     prepared = []
     own_count = 0
     for row in rows:
@@ -158,6 +166,8 @@ async def materialize_verified_facts(db, group_id, source_user_id, week_start, *
             raise TypeError("invalid_source_lesson")
         # Never retransmit projected rows, even after a recipient's own read.
         if row.get("source_scope") in {"common", "subgroup"} or row.get("personal_only"):
+            continue
+        if row["day"] in public_days and _choice_slot(row, configured) not in public_slots:
             continue
         own_count += 1
         if not week_start <= datetime.fromisoformat(row["day"]).date() <= source.week_end:
