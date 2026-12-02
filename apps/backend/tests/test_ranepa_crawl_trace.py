@@ -101,3 +101,15 @@ def test_crawl_trace_is_persisted_per_job_attempt_without_credentials(tmp_path):
             await engine.dispose()
 
     asyncio.run(scenario())
+
+
+def test_lk_live_progress_reports_dynamic_target():
+    from studgroup.ranepa_crawl_notifications import CrawlRunStats
+    from studgroup.ranepa_live_progress import progress_payload
+
+    trace = CrawlTrace()
+    trace.lk_only = True
+    trace.target_weeks = 5
+    payload = progress_payload(trace, CrawlRunStats(saved_weeks=3), "worker")
+    assert payload["target_weeks"] == 5
+    assert payload["saved_weeks"] == 3
