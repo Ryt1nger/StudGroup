@@ -881,7 +881,9 @@ def test_lk_only_notice_reports_schedule_success_and_duration_without_lms_warnin
             job_id, user_id, group_id = uuid4(), uuid4(), uuid4()
             async with AsyncSession(engine) as db:
                 db.add(
-                    Group(id=group_id, name="Test", telegram_chat_id=-9001, timezone="Europe/Moscow")
+                    Group(
+                        id=group_id, name="Test", telegram_chat_id=-9001, timezone="Europe/Moscow"
+                    )
                 )
                 db.add(User(id=user_id, telegram_user_id=9001, display_name="Test"))
                 await db.flush()
