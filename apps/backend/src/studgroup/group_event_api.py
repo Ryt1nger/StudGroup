@@ -220,14 +220,18 @@ async def list_group_events(
         if incoming.audience != "group" or not approved_snapshot(event):
             continue
         first, last = calendar_bounds(incoming, group.timezone)
+        # Exact expiry is authoritative even when a legacy record has no
+        # usable calendar interval. Unknown end dates otherwise stay active.
+        if upcoming and (
+            (incoming.ends_at and incoming.ends_at <= now) or (last is not None and last < today)
+        ):
+            continue
         if first is None or last is None:
             if start:
                 continue  # never guess a calendar cell for unknown dates
             result.append((datetime.max.replace(tzinfo=UTC), str(event.id), event))
             continue
         if start and (first > end or last < start):
-            continue
-        if upcoming and ((incoming.ends_at and incoming.ends_at <= now) or last < today):
             continue
         timestamp = incoming.starts_at or datetime.combine(first, time.min, zone)
         result.append((timestamp, str(event.id), event))

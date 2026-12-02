@@ -42,6 +42,7 @@ import {
   type SubjectListResponse,
 } from '@studgroup/shared-types';
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { useEffect, useRef } from 'react';
 import { unwrap, isApiRequestError } from './errors';
 import { queryKeys } from './keys';
 import { detailQueryOptions, scheduleQueryOptions, shouldRetryCard, todayQueryOptions } from './cachePolicy';
@@ -159,12 +160,13 @@ export function useSubjectsQuery() {
   return useQuery({ queryKey: queryKeys.subjects, queryFn: api.subjects, ...todayQueryOptions });
 }
 
-export function useAcademicDeadlinesQuery(archive = false, review = false, enabled = true) {
+export function useAcademicDeadlinesQuery(archive = false, review = false, enabled = true, liveArchive = false) {
   return useQuery({
     queryKey: ['academic-deadlines', archive, review],
     queryFn: () => api.deadlines(archive, review),
     enabled,
     ...todayQueryOptions,
+    ...(liveArchive ? { staleTime: 0, refetchOnMount: 'always' as const } : {}),
   });
 }
 
@@ -207,7 +209,9 @@ export type RanepaRefreshResponse = {
 };
 
 export function useRanepaFreshnessQuery(start: string, end: string, enabled = true) {
-  return useQuery({
+  const queryClient = useQueryClient();
+  const previous = useRef<{ range: string; revision: string; running: boolean } | null>(null);
+  const query = useQuery({
     queryKey: ['ranepa-freshness', start, end],
     queryFn: () => unwrap(withRequestTimeout((signal) =>
       getMyRanepaSchedule({ query: { start, end }, signal }),
@@ -220,6 +224,26 @@ export function useRanepaFreshnessQuery(start: string, end: string, enabled = tr
     },
     retry: false,
   });
+  const freshness = query.data;
+  // Each account publishes independently. A verified week or a terminal account
+  // attempt (including partial results) invalidates all timetable projections,
+  // not just the visible week. No dependency on a global batch state.
+  const revision = freshness ? JSON.stringify([
+    freshness.last_success_at ?? null, freshness.complete, freshness.lessons,
+    freshness.weeks?.map((week) => [week.week_start, week.source_checked_at, week.materialized_at]),
+  ]) : null;
+  const running = freshness?.refresh_state === 'queued' || freshness?.refresh_state === 'running';
+  const range = `${start}:${end}`;
+  useEffect(() => {
+    if (!enabled || revision === null) return;
+    const before = previous.current;
+    previous.current = { range, revision, running };
+    if (before?.range !== range || (before.revision === revision && !(before.running && !running))) return;
+    void queryClient.invalidateQueries({ queryKey: ['schedule'] });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.today });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.lessonSubjects });
+  }, [enabled, range, revision, running, queryClient]);
+  return query;
 }
 
 export function requestRanepaRefresh(timeoutMs = 15_000): Promise<RanepaRefreshResponse> {

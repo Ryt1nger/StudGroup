@@ -3,7 +3,7 @@ import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
-import { eventDays, eventDate, groupEventOnDay } from '../src/features/events/calendar';
+import { eventDays, eventDate, eventInHistory, groupEventOnDay } from '../src/features/events/calendar';
 import { API, renderApp, server, useScenario } from './helpers';
 
 const ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
@@ -215,3 +215,19 @@ it('shows an offline state when the saved-event request cannot reach the server'
     online.mockRestore();
   }
 }, 10000);
+
+
+it('classifies timed, date-only, multi-day and unknown event expirations', () => {
+  const item: PublishedEvent = { id: ID, revision: 1, state: 'active', title: 'Событие',
+    source_availability: 'expired', retained_until: '2026-12-10T00:00:00Z',
+    starts_on: '2026-11-15' };
+  const now = Date.parse('2026-11-16T00:00:00+03:00');
+  expect(eventInHistory(item, now - 1, 'Europe/Moscow')).toBe(false);
+  expect(eventInHistory(item, now, 'Europe/Moscow')).toBe(true);
+  const timed = { ...item, ends_at: '2026-11-15T12:00:00+03:00' };
+  const end = Date.parse(timed.ends_at);
+  expect(eventInHistory(timed, end - 1, 'Europe/Moscow')).toBe(false);
+  expect(eventInHistory(timed, end, 'Europe/Moscow')).toBe(true);
+  expect(eventInHistory({ ...item, multi_day: true, ends_on: '2026-11-16' }, now, 'Europe/Moscow')).toBe(false);
+  expect(eventInHistory({ ...item, starts_on: undefined }, now, 'Europe/Moscow')).toBe(false);
+});

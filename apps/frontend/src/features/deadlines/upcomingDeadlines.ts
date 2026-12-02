@@ -21,3 +21,16 @@ export function upcomingDeadlines(items: AcademicDeadline[], serverTime: string,
     return Number.isFinite(start) && Number.isFinite(end) && end > start && end > now && dayKey(start, timeZone) <= last;
   });
 }
+
+
+/** Explicit deadline/window expiry mirrors the backend; lesson-based cutoffs
+ * are server-only. Unknown deadlines remain active until confirmed. */
+export function deadlineInArchive(item: AcademicDeadline, now: number, timeZone: string): boolean {
+  if (item.cancelled_at) return true;
+  if (item.deadline_at) {
+    const at = Date.parse(item.deadline_at);
+    if (!Number.isFinite(at)) return false;
+    return item.date_only ? dayKey(at, timeZone) < dayKey(now, timeZone) : at <= now;
+  }
+  return !!item.window_end && Date.parse(item.window_end) <= now;
+}

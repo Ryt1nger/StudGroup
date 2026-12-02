@@ -21,6 +21,7 @@ export function useGroupEvents(options: { start?: string; end?: string; history?
   const { enabled = true, ...queryOptions } = options;
   return useQuery({
     ...detailQueryOptions,
+    ...(!options.start ? { staleTime: 0, refetchOnMount: 'always' as const } : {}),
     queryKey: [...eventKeys, 'list', queryOptions],
     queryFn: () =>
       unwrap(

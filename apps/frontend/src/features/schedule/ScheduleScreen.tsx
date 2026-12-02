@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import type { LessonOccurrence, PublishedEvent } from '@studgroup/shared-types';
 import { useRanepaFreshnessQuery, useScheduleQuery } from '../../api/queries';
@@ -103,25 +103,7 @@ export function ScheduleScreen() {
   const days = weekKeys(displayedWeek);
   const selected = days.indexOf(selectedKey);
   const query = useScheduleQuery(days[0]!, days[6]!, allowed);
-  const ranepa = useRanepaFreshnessQuery(days[0]!, days[6]!, allowed);
-  const freshness = ranepa.data;
-  const knownSourceCheck = useRef<{ week: string; revision: string } | null>(null);
-  const sourceWeek = days[0]!;
-  // A null timestamp is a valid baseline for an unconnected student. Public
-  // activation or rollback can also change the projection without advancing LK.
-  const sourceRevision = freshness
-    ? JSON.stringify([freshness.last_success_at ?? null, freshness.complete, freshness.lessons])
-    : null;
-
-  useEffect(() => {
-    if (sourceRevision === null) return;
-    const previous = knownSourceCheck.current;
-    knownSourceCheck.current = { week: sourceWeek, revision: sourceRevision };
-    if (previous?.week === sourceWeek && previous.revision !== sourceRevision) {
-      void query.refetch();
-    }
-  }, [sourceWeek, sourceRevision, query.refetch]);
-
+  useRanepaFreshnessQuery(days[0]!, days[6]!, allowed);
   const features = useEventCapabilities();
   const groupEvents = useGroupEvents({ start: days[0]!, end: days[6]! });
   const eventItems = groupEvents.data?.events ?? NO_EVENTS;
