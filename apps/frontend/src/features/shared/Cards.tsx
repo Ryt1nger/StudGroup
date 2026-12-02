@@ -30,17 +30,17 @@ export function SubjectChip({ name }: { name: string }) {
 }
 
 /** An element that behaves as a link to `to`, but may hold its own buttons (the checkbox). */
-export function useRowLink(to: string) {
+export function useRowLink(to: string, state?: unknown) {
   const navigate = useNavigate();
   return {
     role: 'link' as const,
     tabIndex: 0,
     onClick: (event: MouseEvent) => {
       if ((event.target as HTMLElement).closest('button, a')) return;
-      void navigate(to);
+      void navigate(to, { state });
     },
     onKeyDown: (event: KeyboardEvent) => {
-      if (event.key === 'Enter' && event.target === event.currentTarget) void navigate(to);
+      if (event.key === 'Enter' && event.target === event.currentTarget) void navigate(to, { state });
     },
   };
 }
@@ -153,7 +153,7 @@ export function DlCard({ item, timeZone, nowMs, archive = false }: { item: Acade
 
 /** A lesson as a list row (subject page, a chosen day on «Сегодня»). */
 export function LessonRow({ lesson, timeZone, nowMs, showDate = false }: { lesson: LessonOccurrence; timeZone: string; nowMs: number; showDate?: boolean }) {
-  const link = useRowLink(`/schedule/lesson/${encodeURIComponent(lesson.id)}`);
+  const link = useRowLink(`/schedule/lesson/${encodeURIComponent(lesson.id)}`, { lesson, timeZone });
   const now = Date.parse(lesson.starts_at) <= nowMs && nowMs < Date.parse(lesson.ends_at);
   const place = [lesson.schedule_source === 'lk_preliminary' ? 'Предварительно' : null, lesson.stream_label, lesson.location, lesson.teacher].filter(Boolean).join(' · ');
   return (

@@ -123,3 +123,17 @@ describe('published learning card readiness', () => {
     expect(screen.queryByText('Срок не указан')).not.toBeInTheDocument();
   });
 });
+
+
+it('opens homework without a manual refresh after a transient server failure', async () => {
+  useScenario();
+  let requests = 0;
+  server.use(http.get(`${API}/homework/${HW}`, () => {
+    requests += 1;
+    if (requests === 1) return new HttpResponse(null, { status: 503 });
+    return HttpResponse.json(base);
+  }));
+  renderApp({ route: `/homework/${HW}` });
+  expect(await screen.findByRole('heading', { name: base.title, level: 1 }, { timeout: 5000 })).toBeInTheDocument();
+  expect(requests).toBe(2);
+});
