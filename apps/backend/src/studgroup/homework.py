@@ -72,13 +72,7 @@ async def representation(db, row, user, now, context=None):
         )
         group = await db.get(Group, row.group_id)
         enrichment = await enrich_homework(db, group, row, now)
-        membership = await db.scalar(
-            select(Membership).where(
-                Membership.user_id == user,
-                Membership.group_id == row.group_id,
-                Membership.status == "active",
-            )
-        )
+        membership = await subgroups.membership(db, row.group_id, user)
         subgroup = await subgroups.label(db, row.subgroup_id)
         permissions = await edit_permissions(db, row.group_id, user)
     else:
@@ -182,12 +176,11 @@ async def representation_context(db, group, rows, user, member, now):
     }
 
 
-async def find_card(db, group, homework_id):
-    row = await db.scalar(
-        select(Homework)
-        .where(Homework.id == homework_id, Homework.group_id == group.id)
-        .with_for_update()
-    )
+async def find_card(db, group, homework_id, *, lock=False):
+    query = select(Homework).where(Homework.id == homework_id, Homework.group_id == group.id)
+    if lock:
+        query = query.with_for_update()
+    row = await db.scalar(query)
     if row is None:
         raise ApiError("not_found", "Задание не найдено", 404)
     if utc(row.delete_at) <= datetime.now(UTC):
@@ -510,7 +503,7 @@ async def completion(
     db: Database,
     authorization: str = Header(),
 ):
-    row = await find_card(db, group, homework_id)
+    row = await find_card(db, group, homework_id, lock=True)
     if row.revision != body.expected_revision:
         raise ApiError("revision_conflict", "Данные задания изменились. Обновите карточку", 409)
     user = await user_id(db, authorization)
@@ -544,6 +537,9 @@ async def lesson_subject(
     request: Request,
     authorization: str = Header(),
 ):
+    user = await user_id(db, authorization)
+    member = await subgroups.membership(db, group.id, user)
+    hidden = await subgroups.hidden_for_member(db, member)
     view_enabled = bool(
         group.academic_group_code and await schedule_view_enabled(db, request.app.state.settings)
     )
@@ -558,10 +554,9 @@ async def lesson_subject(
         except (ValueError, IndexError):
             raise ApiError("not_found", "Пара не найдена", 404) from None
         personal = await personal_with_group_fallback(
-            db, group.id, await user_id(db, authorization), lesson_day, lesson_day
+            db, group.id, user, lesson_day, lesson_day
         )
         published = await schedule_data(lesson_day, lesson_day, group, db)
-        hidden = await subgroups.hidden(db, group.id, await user_id(db, authorization))
         published["lessons"] = subgroups.visible_lessons(published["lessons"], hidden)
         calendar = schedule_with_group_fallback(personal, published, group)
         lesson = next((item for item in calendar["lessons"] if item["id"] == lesson_id), None)
@@ -593,8 +588,6 @@ async def lesson_subject(
                 schedule_with_group_fallback,
             )
 
-            user = await user_id(db, authorization)
-            hidden = await subgroups.hidden(db, group.id, user)
             calendar["lessons"] = subgroups.visible_lessons(calendar["lessons"], hidden)
             personal = await personal_with_group_fallback(
                 db, group.id, user, lesson_day, lesson_day
@@ -605,9 +598,6 @@ async def lesson_subject(
             raise ApiError("not_found", "Пара не найдена", 404)
     now = datetime.now(UTC)
     starts = datetime.fromisoformat(lesson["starts_at"])
-    user = await user_id(db, authorization)
-    member = await subgroups.membership(db, group.id, user)
-    hidden = await subgroups.hidden_for_member(db, member)
     if lesson.get("subgroup_id") in {str(value) for value in hidden}:
         raise ApiError("not_found", "Пара не найдена", 404)
     rows = (
@@ -616,6 +606,7 @@ async def lesson_subject(
                 Homework.group_id == group.id,
                 Homework.status.in_(["published", "needs_clarification"]),
                 Homework.delete_at > now,
+                subgroups.visible(Homework.subgroup_id, hidden),
                 ~archived_condition(
                     now, group.timezone, await completed_lesson_bindings(db, group, now)
                 ),
@@ -626,11 +617,28 @@ async def lesson_subject(
     def normalize(name):
         return " ".join(name.casefold().replace("ё", "е").split())
 
+    candidates = [
+        row
+        for row in rows
+        if normalize(row.subject_name) == normalize(lesson["subject"])
+        and row.subgroup_id not in hidden
+    ]
+    raw_ids = {row.raw_message_id for row in candidates if row.raw_message_id}
+    raw_rows = (
+        (
+            await db.scalars(
+                select(RawMessage).where(
+                    RawMessage.id.in_(raw_ids), RawMessage.group_id == group.id
+                )
+            )
+        ).all()
+        if raw_ids
+        else []
+    )
+    raw_by_id = {raw.id: raw for raw in raw_rows}
     matching = []
-    for row in rows:
-        if normalize(row.subject_name) != normalize(lesson["subject"]) or row.subgroup_id in hidden:
-            continue
-        raw = await db.get(RawMessage, row.raw_message_id) if row.raw_message_id else None
+    for row in candidates:
+        raw = raw_by_id.get(row.raw_message_id)
         if utc(raw.message_date if raw else row.created_at) > starts:
             continue
         if (
@@ -645,25 +653,20 @@ async def lesson_subject(
             str(row.id),
         )
     )
+    selected = matching[:100]
+    context = await representation_context(db, group, selected, user, member, now)
+    events = await deadline_items(db, group, now, subject=lesson["subject"], hidden=hidden)
     return {
         "generated_at": now,
         "group_timezone": group.timezone,
         "lesson": lesson,
-        "homework": [await representation(db, row, user, now) for row in matching[:100]],
+        "homework": [await representation(db, row, user, now, context) for row in selected],
         "homework_total": len(matching),
         "events_state": "ready",
-        "events": await deadline_items(db, group, now, subject=lesson["subject"], hidden=hidden),
+        "events": events,
         "materials_state": "ready",
         "materials": await links(
-            db,
-            group.id,
-            [f"h:{r.id}" for r in matching]
-            + [
-                f"e:{r['id']}"
-                for r in await deadline_items(
-                    db, group, now, subject=lesson["subject"], hidden=hidden
-                )
-            ],
+            db, group.id, [f"h:{r.id}" for r in matching] + [f"e:{r['id']}" for r in events]
         ),
     }
 

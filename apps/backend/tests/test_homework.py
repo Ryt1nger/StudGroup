@@ -554,3 +554,46 @@ def test_selected_day_lesson_state_uses_server_clock(client, monkeypatch, stamp,
     response = client.get("/v1/today", headers={"Authorization": "Bearer valid"})
     assert response.status_code == 200
     assert response.json()["day_lessons_state"] == expected
+
+
+def test_reading_homework_does_not_lock_card_but_completion_does(client, monkeypatch):
+    from studgroup import homework as homework_api
+
+    card = seed_card(client)
+    observed = []
+    original = homework_api.find_card
+
+    async def tracked(db, group, homework_id, *, lock=False):
+        observed.append(lock)
+        return await original(db, group, homework_id, lock=lock)
+
+    monkeypatch.setattr(homework_api, "find_card", tracked)
+    headers = {"Authorization": "Bearer valid"}
+    detail = client.get(f"/v1/homework/{card}", headers=headers)
+    assert detail.status_code == 200
+    completed = client.put(
+        f"/v1/homework/{card}/completion",
+        headers=headers,
+        json={"completed": True, "expected_revision": detail.json()["revision"]},
+    )
+    assert completed.status_code == 200
+    assert observed == [False, True]
+
+
+def test_lesson_detail_loads_academic_events_once(client, monkeypatch):
+    from studgroup import homework as homework_api
+
+    original = homework_api.deadline_items
+    calls = []
+
+    async def tracked(*args, **kwargs):
+        calls.append(kwargs["subject"])
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(homework_api, "deadline_items", tracked)
+    response = client.get(
+        f"/v1/lessons/{lesson_id(client)}/subject",
+        headers={"Authorization": "Bearer valid"},
+    )
+    assert response.status_code == 200
+    assert calls == [response.json()["lesson"]["subject"]]
