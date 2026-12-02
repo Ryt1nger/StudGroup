@@ -353,6 +353,7 @@ async def _process_one(
         )
         if trace is not None:
             trace.lk_only = not lms_enrichment_enabled
+            trace.target_weeks = 6 if lms_enrichment_enabled else lk_week_count(today)
 
         async def notify_finalized_attempt(
             failure_code: str | None, *, detail: str | None = None

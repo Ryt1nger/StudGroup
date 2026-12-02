@@ -102,6 +102,7 @@ class CrawlTrace:
         self.session_available = False
         self.browser_started = False
         self.lk_only = False
+        self.target_weeks = 6
         # Predefined, privacy-safe reason for one incomplete weekly read.
         self.failure_detail: str | None = None
         self.diagnostic: str | None = None
