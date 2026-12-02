@@ -5,6 +5,7 @@ a temporary GitHub runner. Counts describe verified/persisted source data,
 not promises that every LMS course has a working online link.
 """
 
+import json
 import os
 import uuid
 from dataclasses import dataclass, field
@@ -294,6 +295,26 @@ def successful_account_line(
     )
 
 
+async def notify_schedule_event(engine, *, owner_id, dedup_key, message):
+    """Use the existing private, durable Telegram delivery lane."""
+    if not _owner_id(owner_id):
+        return False
+    async with AsyncSession(engine) as db:
+        queued = await enqueue_once(
+            db,
+            "sendMessage",
+            {"chat_id": owner_id, "text": message, "link_preview_options": {"is_disabled": True}},
+            dedup_key,
+        )
+        await db.commit()
+        return queued
+
+
+def duration_text(elapsed_ms):
+    seconds = max(0, round(elapsed_ms / 1000))
+    return f"{seconds // 60} мин {seconds % 60:02d} сек"
+
+
 async def notify_account_crawl_result(
     engine,
     *,
@@ -446,6 +467,43 @@ async def notify_account_crawl_result(
             )
         message = "\n".join(lines)
     async with AsyncSession(engine) as db:
+        observation = await db.get(RanepaCrawlObservation, (job_id, attempt))
+        if observation is not None:
+            try:
+                lk_only = any(
+                    event.get("step") == "lk_only_mode"
+                    for event in json.loads(observation.events_json)
+                )
+            except (ValueError, TypeError, AttributeError):
+                lk_only = False
+            if lk_only:
+                if failure_code is not None:
+                    heading = (
+                        "⚠️ StudGroup · прогон ЛК завершён частично"
+                        if has_saved_schedule
+                        else "❌ StudGroup · ошибка прогона ЛК"
+                    )
+                    outcome = f"Причина: {_failure_summary(failure_code, failure_detail, diagnostic_code)}."
+                elif has_saved_schedule:
+                    heading = "✅ StudGroup · прогон ЛК завершён"
+                    outcome = "Расписание сохранено."
+                else:
+                    heading = "⚠️ StudGroup · результат ЛК не подтверждён"
+                    outcome = "Подтверждённое расписание не получено."
+                message = "\n".join(
+                    [
+                        heading,
+                        f"Студент: {name} · группа: {telegram_group}.",
+                        f"Учётка: {str(user_id)[:8]}. Попытка: {attempt}.",
+                        outcome,
+                        f"Сохранено недель: {observation.saved_weeks}; "
+                        f"занятий: {observation.saved_lessons}.",
+                        "СДО/LMS: выключено.",
+                    ]
+                )
+                if historical_replay:
+                    message += "\nРезультат восстановлен из истории."
+            message += f"\nВремя прогона: {duration_text(observation.elapsed_ms)}."
         queued = await enqueue_once(
             db,
             "sendMessage",

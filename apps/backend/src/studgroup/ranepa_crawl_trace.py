@@ -39,6 +39,7 @@ LOGIN_STAGE_LABELS = {
 STEPS = frozenset(
     {
         "job_claimed",
+        "lk_only_mode",
         "credentials_ready",
         "session_available",
         "session_fresh",
@@ -100,6 +101,7 @@ class CrawlTrace:
         self.preceding_step: str | None = None
         self.session_available = False
         self.browser_started = False
+        self.lk_only = False
         # Predefined, privacy-safe reason for one incomplete weekly read.
         self.failure_detail: str | None = None
         self.diagnostic: str | None = None
@@ -170,7 +172,12 @@ class CrawlTrace:
             preceding_step=self.preceding_step,
             session_available=self.session_available,
             elapsed_ms=max(0, int((self._clock() - self._start) * 1000)),
-            events_json=json.dumps(self.events, separators=(",", ":")),
+            events_json=json.dumps(
+                ([{"step": "lk_only_mode", "elapsed_ms": 0}] + self.events[-(MAX_EVENTS - 1) :])
+                if self.lk_only
+                else self.events,
+                separators=(",", ":"),
+            ),
             failure_detail=self.failure_detail,
             diagnostic_code=self.diagnostic,
             last_step=self.last_notification_step(),
