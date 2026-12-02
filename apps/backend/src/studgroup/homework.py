@@ -552,9 +552,7 @@ async def lesson_subject(
             lesson_day = date.fromisoformat(lesson_id.split(":", 2)[1])
         except (ValueError, IndexError):
             raise ApiError("not_found", "Пара не найдена", 404) from None
-        personal = await personal_with_group_fallback(
-            db, group.id, user, lesson_day, lesson_day
-        )
+        personal = await personal_with_group_fallback(db, group.id, user, lesson_day, lesson_day)
         published = await schedule_data(lesson_day, lesson_day, group, db)
         published["lessons"] = subgroups.visible_lessons(published["lessons"], hidden)
         calendar = schedule_with_group_fallback(personal, published, group)
