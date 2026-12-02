@@ -223,8 +223,7 @@ async def list_group_events(
         # Exact expiry is authoritative even when a legacy record has no
         # usable calendar interval. Unknown end dates otherwise stay active.
         if upcoming and (
-            (incoming.ends_at and incoming.ends_at <= now)
-            or (last is not None and last < today)
+            (incoming.ends_at and incoming.ends_at <= now) or (last is not None and last < today)
         ):
             continue
         if first is None or last is None:

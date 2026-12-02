@@ -187,7 +187,10 @@ def test_repeated_poster_does_not_create_another_public_event(client, monkeypatc
 def test_ended_event_leaves_upcoming_and_remains_in_retained_history(client, monkeypatch):
     yesterday = (datetime.now(UTC) - timedelta(days=1)).date()
     event, _, _ = published(
-        client, monkeypatch, starts_at=None, starts_on=str(yesterday),
+        client,
+        monkeypatch,
+        starts_at=None,
+        starts_on=str(yesterday),
     )
     assert listing(client, upcoming=True) == []
     assert [item["id"] for item in listing(client, status="all")] == [str(event.id)]
