@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 
 from sqlalchemy import delete, or_, select
 
+from studgroup.analysis.event_dates import normalize_event_date
 from studgroup.analysis.image_contracts import ImageEvent
 from studgroup.analysis.image_jobs import utc
 from studgroup.api import ApiError
@@ -20,12 +21,12 @@ def title_key(text):
 def fingerprint(event):
     # Same convention as candidates.EventRecord (title + when_text), extended only when
     # a normalized timestamp is supplied instead of original date words.
-    when = event.when_text or (
+    when = (
         event.starts_at.isoformat()
         if event.starts_at
         else event.starts_on.isoformat()
         if event.starts_on
-        else ""
+        else event.when_text or ""
     )
     return hashlib.sha256(f"{title_key(event.title)}|{title_key(when)}".encode()).hexdigest()
 
@@ -60,7 +61,9 @@ async def capture_event(db, group_id, raw, incoming, now, job=None):
     if raw.group_id != group_id or utc(raw.delete_at) <= now:
         raise ValueError("event_source_outside_group")
     # Same group lock for candidate and image findings; event uniqueness is also enforced by SQL.
-    await db.scalar(select(Group).where(Group.id == group_id).with_for_update())
+    group = await db.scalar(select(Group).where(Group.id == group_id).with_for_update())
+    if group is not None:
+        incoming = normalize_event_date(incoming, raw.text, raw.message_date, group.timezone)
     if incoming.existing_event_id:
         event = await db.scalar(
             select(GroupEvent)

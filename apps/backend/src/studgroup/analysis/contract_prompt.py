@@ -94,6 +94,12 @@ CANDIDATE_RULES = (
         "revision copied from the supplied messages); title, description, subject, when_text, "
         "reason, audience and confidence are optional. A candidate is never published."
     ),
+    (
+        "For event candidates, preserve the original date words in when_text (for example "
+        "'завтра в 15:00') and reference the message containing them. Relative calendar dates "
+        "are anchored to that message's local_date, never the processing date. Do not silently "
+        "replace the original words with a different calendar date or copy an example date."
+    ),
 )
 
 PROPOSAL_RULES = (
