@@ -1480,3 +1480,48 @@ def test_future_choice_teacher_without_lesson_type_uses_only_unambiguous_own_mem
     assert selected["personalization_source"] == "memory"
     personal["choice_memory"][prefix + "лекция"] = {**record, "teacher": "Петров"}
     assert _remembered_choice(personal, row)["teacher"] is None
+
+
+def test_editor_future_choice_uses_only_exact_selected_subgroup():
+    group = SimpleNamespace(timezone="Europe/Moscow", first_week_anchor=None)
+    subject = "Элективные дисциплины"
+    personal = {
+        "start": date(2026, 12, 8),
+        "end": date(2026, 12, 8),
+        "complete": False,
+        "choice_subjects": [subject],
+        "lessons": [],
+    }
+    row = {
+        "id": "editor:1",
+        "subject": subject,
+        "teacher": "Иванов",
+        "location": "305",
+        "starts_at": "2026-12-08T10:40:00+03:00",
+        "ends_at": "2026-12-08T12:00:00+03:00",
+        "status": "scheduled",
+        "subgroup_id": "selected",
+    }
+    published = {
+        "week_state": "ready",
+        "selected_week": None,
+        "lessons": [
+            row,
+            {
+                **row,
+                "id": "editor:2",
+                "subgroup_id": "other",
+                "teacher": "Петров",
+                "location": "405",
+            },
+        ],
+    }
+    result = schedule_with_group_fallback(
+        personal, published, group, selected_subgroup_ids=["selected"]
+    )
+    assert len(result["lessons"]) == 1
+    assert result["lessons"][0]["teacher"] == "Иванов"
+    assert result["lessons"][0]["location"] == "305"
+    anonymous = schedule_with_group_fallback(personal, published, group)
+    assert anonymous["lessons"][0]["teacher"] is None
+    assert anonymous["lessons"][0]["location"] is None

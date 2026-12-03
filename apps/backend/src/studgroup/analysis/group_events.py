@@ -7,7 +7,11 @@ from datetime import UTC, datetime
 
 from sqlalchemy import delete, or_, select
 
-from studgroup.analysis.event_dates import normalize_event_date, normalize_event_sources
+from studgroup.analysis.event_dates import (
+    normalize_event_date,
+    normalize_event_sources,
+    relative_date_words,
+)
 from studgroup.analysis.image_contracts import ImageEvent
 from studgroup.analysis.image_jobs import utc
 from studgroup.api import ApiError
@@ -19,14 +23,19 @@ def title_key(text):
 
 
 def fingerprint(event):
-    # Same convention as candidates.EventRecord (title + when_text), extended only when
-    # a normalized timestamp is supplied instead of original date words.
-    when = (
+    # Preserve legacy identity for explicit posters. Relative words need a resolved
+    # date, otherwise separate meetings announced as "tomorrow" collide.
+    resolved = (
         event.starts_at.isoformat()
         if event.starts_at
         else event.starts_on.isoformat()
         if event.starts_on
-        else event.when_text or ""
+        else ""
+    )
+    when = (
+        resolved
+        if resolved and relative_date_words(event.when_text)
+        else event.when_text or resolved
     )
     return hashlib.sha256(f"{title_key(event.title)}|{title_key(when)}".encode()).hexdigest()
 

@@ -119,8 +119,10 @@ def normalize_event_sources(incoming, sources, timezone):
     day, clock = resolved.pop()
     if incoming.starts_at and clock is None:
         # A text source cannot disprove a time independently confirmed from a poster.
-        if incoming.starts_at.astimezone(ZoneInfo(timezone)).date() == day:
-            return incoming
         return incoming
     starts_at = datetime.combine(day, clock, ZoneInfo(timezone)) if clock else None
     return incoming.model_copy(update={"starts_on": day, "starts_at": starts_at})
+
+
+def relative_date_words(value):
+    return any(match["relative"] or match["weekday"] for match in _DATE_WORD.finditer(_text(value)))

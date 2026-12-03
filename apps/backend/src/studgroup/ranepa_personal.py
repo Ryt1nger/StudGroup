@@ -1422,7 +1422,7 @@ def schedule_projection(personal, group, *, additional=(), keep_choice=False):
     }
 
 
-def schedule_with_group_fallback(personal, published, group):
+def schedule_with_group_fallback(personal, published, group, *, selected_subgroup_ids=()):
     """Merge individual occurrences without treating an absent row as cancellation.
 
     The published occurrence retains its stable public ID. Only an explicit
@@ -1471,20 +1471,40 @@ def schedule_with_group_fallback(personal, published, group):
     result = [
         row for row in published_rows if _choice_slot(raw(row), configured) not in choice_keys
     ]
+    selected_ids = {str(value) for value in selected_subgroup_ids}
     for key, variants in published_choices.items():
-        if any(
-            _choice_slot(raw(row), configured) == key and row.get("choice_slot")
-            for row in personal_view["lessons"]
-        ):
-            continue
         active = [row for row in variants if row.get("status") != "cancelled"]
+        matched = [row for row in active if str(row.get("subgroup_id")) in selected_ids]
+        signatures = {
+            (normalized(row.get("teacher")), normalized(row.get("location"))) for row in matched
+        }
+        selected = matched[0] if len(signatures) == 1 else None
+        existing = [
+            row
+            for row in personal_view["lessons"]
+            if _choice_slot(raw(row), configured) == key and row.get("choice_slot")
+        ]
+        if existing:
+            # Editor-authored dates may fill an exact chosen subgroup, never a peer's
+            # private LK data. Verified personal facts and public coverage still win.
+            if len(existing) == 1 and selected and existing[0]["status"] != "cancelled":
+                target = existing[0]
+                if not target.get("teacher") or (
+                    normalized(target.get("teacher")) == normalized(selected.get("teacher"))
+                ):
+                    for field in ("teacher", "location"):
+                        if not target.get(field):
+                            target[field] = selected.get(field)
+            continue
         if active:
-            row = dict(active[0])
-            row.update(teacher=None, location=None, online_url=None, course_url=None)
-            row.pop("subgroup_id", None)
-            remembered = _remembered_choice(personal, raw(row))
-            if remembered:
-                row.update(remembered)
+            row = dict(selected or active[0])
+            row.update(online_url=None, course_url=None)
+            if selected is None:
+                row.update(teacher=None, location=None)
+                row.pop("subgroup_id", None)
+                remembered = _remembered_choice(personal, raw(row))
+                if remembered:
+                    row.update(remembered)
             result.append(row)
     conflicts = 0
 
