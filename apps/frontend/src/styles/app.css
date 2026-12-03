@@ -1136,10 +1136,11 @@ a.pcard:active { transform: scale(.98); }
 @media (max-width: 360px) { .scroll { --scroll-pad: 12px; } }
 .view > .pinned {
   max-width: 100%;
-  top: var(--top-inset);
-  margin: 0;
-  padding: 0 0 6px;
+  top: 0;
+  margin: calc(-1 * var(--top-inset)) 0 0;
+  padding: var(--top-inset) 0 6px;
 }
+.tline { isolation: isolate; }
 .pinned .week { margin-bottom: 8px; }
 .pinned .top .tr { flex: 0 0 auto; flex-wrap: nowrap; }
 .schedule-events {

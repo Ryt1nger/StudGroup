@@ -1452,3 +1452,31 @@ def test_public_overlay_retains_only_nonconflicting_complete_own_lk_observations
     assert not rows["Дополнительная дисциплина"].get("personal_only")
     assert rows["История"]["schedule_source"] == "public"
     assert not own.get("schedule_source")
+
+
+def test_future_choice_teacher_without_lesson_type_uses_only_unambiguous_own_memory():
+    from studgroup.ranepa_personal import _remembered_choice, personal_student_rows
+    from studgroup.subject_identity import match_key
+
+    day = "2026-12-08"
+    subject = "Элективные дисциплины"
+    row = {
+        "day": day,
+        "starts": "10:40:00",
+        "ends": "12:00:00",
+        "subject": subject,
+        "choice_generic": True,
+    }
+    prefix = f"2026-fall|{match_key(subject)}|"
+    record = {
+        "stream_label": "Футбол",
+        "teacher": "Иванов",
+        "checked_at": "2026-12-01T10:00:00+00:00",
+    }
+    personal = {"lessons": [row], "choice_memory": {prefix: record}}
+    selected = personal_student_rows(personal)[0]
+    assert selected["teacher"] == "Иванов"
+    assert selected["room"] is None
+    assert selected["personalization_source"] == "memory"
+    personal["choice_memory"][prefix + "лекция"] = {**record, "teacher": "Петров"}
+    assert _remembered_choice(personal, row)["teacher"] is None

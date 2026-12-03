@@ -168,10 +168,12 @@ def _remembered_choice(personal, row):
     if len(streams) != 1 or not next(iter(streams)):
         return None
     latest = max(candidates, key=lambda item: item["checked_at"])
+    teachers = {normalized(item.get("teacher")) for item in candidates}
+    # Without a lesson type, reuse a teacher only if all matching records agree.
     # Room is occurrence-specific. Only a matching source row can confirm it.
     return {
         "stream_label": latest["stream_label"],
-        "teacher": latest.get("teacher") if kind else None,
+        "teacher": latest.get("teacher") if len(teachers) == 1 and next(iter(teachers)) else None,
         "personalization_source": "memory",
     }
 
@@ -214,6 +216,7 @@ def personal_student_rows(personal, additional=()):
             representative = active[0] if active else variants[0]
             selected = _generic_choice(representative)
             selected["cancelled"] = not active
+            selected["lesson_type"] = representative.get("lesson_type")
             if representative.get("schedule_source"):
                 selected["schedule_source"] = representative["schedule_source"]
             # Ambiguous or cancelled data is not a reason to guess from memory.
@@ -1479,6 +1482,9 @@ def schedule_with_group_fallback(personal, published, group):
             row = dict(active[0])
             row.update(teacher=None, location=None, online_url=None, course_url=None)
             row.pop("subgroup_id", None)
+            remembered = _remembered_choice(personal, raw(row))
+            if remembered:
+                row.update(remembered)
             result.append(row)
     conflicts = 0
 
