@@ -224,8 +224,9 @@ def test_legacy_text_event_archives_from_original_message_without_ai(client):
             assert await repair_legacy_event_dates(db, now) == 1
             assert await repair_legacy_event_dates(db, now) == 0
             assert event.delete_at == expires
+            event_id = str(event.id)
             await db.commit()
-            return str(event.id)
+            return event_id
 
     event_id = asyncio.run(repair())
     assert listing(client, upcoming=True) == []
