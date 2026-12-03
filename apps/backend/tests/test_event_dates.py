@@ -31,9 +31,10 @@ def test_year_boundary_and_explicit_clock():
     assert resolve_event_date(
         "завтра в 15:00", "Завтра будет встреча в 15:00", sent, "Europe/Moscow"
     ) == (date(2027, 1, 1), time(15))
-    assert resolve_event_date(
-        "2 января", "Встреча 2 января", sent, "Europe/Moscow"
-    ) == (date(2027, 1, 2), None)
+    assert resolve_event_date("2 января", "Встреча 2 января", sent, "Europe/Moscow") == (
+        date(2027, 1, 2),
+        None,
+    )
 
 
 @pytest.mark.parametrize(
