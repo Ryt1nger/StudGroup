@@ -64,3 +64,27 @@ def test_reprocessing_does_not_move_event_date():
     assert fixed.starts_on == date(2026, 11, 17)
     assert fixed.starts_at.isoformat() == "2026-11-17T15:00:00+03:00"
     assert normalize_event_date(fixed, source, sent, "Europe/Moscow") == fixed
+
+
+@pytest.mark.parametrize(
+    ("words", "source", "expected"),
+    [
+        (
+            "16.11.2026 в 18:30",
+            "Уже завтра стартует школа. Дата и время: 16.11.2026 в 18:30",
+            (date(2026, 11, 16), time(18, 30)),
+        ),
+        ("8.12 в 17:30", "Когда: 8.12 в 17:30", (date(2026, 12, 8), time(17, 30))),
+        ("24.11.26", "Встреча 24.11.26", (date(2026, 11, 24), None)),
+        (
+            "19 ноября, в 15:30",
+            "19 ноября, в 15:30 стендап. Встреча 8 ноября. Приглашаем 19 ноября.",
+            (date(2026, 11, 19), time(15, 30)),
+        ),
+        ("23 ноября", "Соревнования 23.11", (date(2026, 11, 23), None)),
+        ("завтра", "Завтра стартует школа. Дата: 16.11.2026", None),
+    ],
+)
+def test_realistic_numeric_and_forwarded_event_dates(words, source, expected):
+    sent = datetime(2026, 11, 20, 12, tzinfo=UTC)
+    assert resolve_event_date(words, source, sent, "Europe/Moscow") == expected

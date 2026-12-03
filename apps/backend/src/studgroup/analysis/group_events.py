@@ -75,7 +75,9 @@ async def capture_event(db, group_id, raw, incoming, now, job=None, *, date_anch
         if job is None:
             incoming = normalize_event_date(incoming, raw.text, raw.message_date, group.timezone)
         else:
-            incoming = normalize_event_sources(incoming, [raw], group.timezone)
+            incoming = normalize_event_sources(
+                incoming, [raw], group.timezone, preserve_image_time=True
+            )
     if incoming.existing_event_id:
         event = await db.scalar(
             select(GroupEvent)

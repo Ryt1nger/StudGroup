@@ -29,10 +29,12 @@ _WEEKDAYS = {
     "воскресенье": 6,
 }
 _DATE_WORD = re.compile(
-    r"(?<!\w)(?:(?P<relative>послезавтра|завтра|сегодня|вчера|через неделю)"
+    r"(?<![\w./])(?:(?P<relative>послезавтра|завтра|сегодня|вчера|через неделю)"
     r"|в (?P<weekday>" + "|".join(_WEEKDAYS) + r")"
     r"|(?P<day>\d{1,2}) (?P<month>" + "|".join(_MONTHS) + r")"
-    r"(?: (?P<year>\d{4})(?: года| г\.)?)?)(?!\w)"
+    r"(?: (?P<year>\d{4})(?: года| г\.)?)?"
+    r"|(?P<num_day>\d{1,2})\.(?P<num_month>\d{1,2})"
+    r"(?:\.(?P<num_year>\d{4}|\d{2}))?)(?![\w/]|\.\d)"
 )
 _CLOCK = re.compile(r"(?<!\d)([01]?\d|2[0-3]):([0-5]\d)(?!\d)")
 _AMBIGUOUS = re.compile(r"\b(?:или|либо|примерно|ориентировочно|возможно)\b")
@@ -48,13 +50,20 @@ def _day(match, anchor):
     if match["weekday"]:
         delta = (_WEEKDAYS[match["weekday"]] - anchor.weekday()) % 7
         return anchor + timedelta(days=delta) if delta else None
-    years = (
-        [int(match["year"])] if match["year"] else [anchor.year - 1, anchor.year, anchor.year + 1]
-    )
+    year_text = match["year"] or match["num_year"]
+    if year_text and len(year_text) == 2:
+        century = anchor.year // 100 * 100
+        years = [century + int(year_text) + offset for offset in (-100, 0, 100)]
+    elif year_text:
+        years = [int(year_text)]
+    else:
+        years = [anchor.year - 1, anchor.year, anchor.year + 1]
+    day = int(match["day"] or match["num_day"])
+    month = _MONTHS[match["month"]] if match["month"] else int(match["num_month"])
     candidates = []
     for year in years:
         try:
-            candidates.append(date(year, _MONTHS[match["month"]], int(match["day"])))
+            candidates.append(date(year, month, day))
         except ValueError:
             continue
     if not candidates:
@@ -66,31 +75,50 @@ def _day(match, anchor):
 
 
 def resolve_event_date(when_text, source_text, sent_at, timezone):
-    """Return verified (day, time or None); never use processing time or guess a range."""
+    """Return a source-supported local day and optional exact clock, never a processing date."""
     when, source = _text(when_text), _text(source_text)
-    if not when or not source or sent_at is None or _AMBIGUOUS.search(when + " " + source):
+    if not when or not source or sent_at is None or _AMBIGUOUS.search(when):
         return None
-    words, evidence = list(_DATE_WORD.finditer(when)), list(_DATE_WORD.finditer(source))
-    if len(words) != 1 or len(evidence) != 1:
+    words = list(_DATE_WORD.finditer(when))
+    evidence = list(_DATE_WORD.finditer(source))
+    if len(words) != 1 or not evidence:
         return None
-    expected, actual = words[0], evidence[0]
-    if any(expected[key] != actual[key] for key in ("relative", "weekday", "day", "month")):
-        return None
-    if expected["year"] and expected["year"] != actual["year"]:
-        return None
+    expected = words[0]
     zone = ZoneInfo(timezone)
     stamp = sent_at if sent_at.tzinfo else sent_at.replace(tzinfo=UTC)
-    day = _day(actual, stamp.astimezone(zone).date())
+    anchor = stamp.astimezone(zone).date()
+    day = _day(expected, anchor)
     if day is None:
         return None
-    clocks, source_clocks = _CLOCK.findall(when), _CLOCK.findall(source)
-    if len(clocks) > 1 or len(source_clocks) > 1:
+    relative = bool(expected["relative"] or expected["weekday"])
+    if relative:
+        # A forwarded poster with an explicit date must not be reinterpreted
+        # as tomorrow. A genuinely ambiguous relative phrase stays unresolved.
+        if _AMBIGUOUS.search(source) or any(
+            item["relative"] != expected["relative"] or item["weekday"] != expected["weekday"]
+            for item in evidence
+        ):
+            return None
+        matched = evidence
+    else:
+        # A message can announce several events or a registration deadline.
+        # Match only the particular explicit calendar day named by this card.
+        matched = [
+            item
+            for item in evidence
+            if not (item["relative"] or item["weekday"]) and _day(item, anchor) == day
+        ]
+    if not matched:
         return None
+    clocks, source_clocks = _CLOCK.findall(when), _CLOCK.findall(source)
     clock = None
-    if clocks and source_clocks:
-        pair = tuple(map(int, clocks[0]))
-        if pair == tuple(map(int, source_clocks[0])):
-            clock = time(*pair)
+    if len(clocks) == 1 and clocks[0] in source_clocks:
+        # Only an exact clock following the matching date is sufficient when
+        # the announcement contains multiple times.
+        if len(set(source_clocks)) == 1 or any(
+            clocks[0] in _CLOCK.findall(source[item.end() : item.end() + 16]) for item in matched
+        ):
+            clock = time(*map(int, clocks[0]))
     return day, clock
 
 
@@ -102,26 +130,38 @@ def normalize_event_date(incoming, source_text, sent_at, timezone):
     if resolved is None:
         return incoming
     day, clock = resolved
-    # A clock from the model alone cannot supply an exact time absent evidence.
-    starts_at = datetime.combine(day, clock, ZoneInfo(timezone)) if clock else None
+    return _apply_day(incoming, day, clock, timezone)
+
+
+def _apply_day(incoming, day, clock, timezone, *, preserve_image_time=False):
+    zone = ZoneInfo(timezone)
+    if clock is not None:
+        starts_at = datetime.combine(day, clock, zone)
+    elif incoming.starts_at and incoming.starts_at.astimezone(zone).date() == day:
+        starts_at = incoming.starts_at
+    elif incoming.starts_at and preserve_image_time:
+        # Text cannot disprove a time independently confirmed from a poster.
+        return incoming
+    else:
+        starts_at = None
     return incoming.model_copy(update={"starts_on": day, "starts_at": starts_at})
 
 
-def normalize_event_sources(incoming, sources, timezone):
+def normalize_event_sources(incoming, sources, timezone, *, preserve_image_time=False):
     """Multiple evidence messages must agree on one date before it is stored."""
     resolved = set()
     for source in sources:
         result = resolve_event_date(incoming.when_text, source.text, source.message_date, timezone)
         if result is not None:
             resolved.add(result)
-    if len(resolved) != 1 or incoming.multi_day or incoming.ends_at or incoming.ends_on:
+    days = {day for day, _ in resolved}
+    if len(days) != 1 or incoming.multi_day or incoming.ends_at or incoming.ends_on:
         return incoming
-    day, clock = resolved.pop()
-    if incoming.starts_at and clock is None:
-        # A text source cannot disprove a time independently confirmed from a poster.
-        return incoming
-    starts_at = datetime.combine(day, clock, ZoneInfo(timezone)) if clock else None
-    return incoming.model_copy(update={"starts_on": day, "starts_at": starts_at})
+    clocks = {clock for _, clock in resolved if clock is not None}
+    clock = clocks.pop() if len(clocks) == 1 else None
+    return _apply_day(
+        incoming, days.pop(), clock, timezone, preserve_image_time=preserve_image_time
+    )
 
 
 def relative_date_words(value):
