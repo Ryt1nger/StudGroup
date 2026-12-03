@@ -18,8 +18,8 @@ from studgroup.models import (
     MemberSubgroup,
     RanepaMaterializationReceipt,
     RanepaPersonalSnapshot,
-    SubjectSplit,
     Subgroup,
+    SubjectSplit,
     UserProfile,
 )
 from studgroup.ranepa_link_states import LINK_STATES

@@ -112,13 +112,20 @@ def resolve_event_date(when_text, source_text, sent_at, timezone):
         return None
     clocks, source_clocks = _CLOCK.findall(when), _CLOCK.findall(source)
     clock = None
-    if len(clocks) == 1 and clocks[0] in source_clocks:
-        # Only an exact clock following the matching date is sufficient when
-        # the announcement contains multiple times.
-        if len(set(source_clocks)) == 1 or any(
-            clocks[0] in _CLOCK.findall(source[item.end() : item.end() + 16]) for item in matched
-        ):
-            clock = time(*map(int, clocks[0]))
+    # Only an exact clock following the matching date is sufficient when
+    # the announcement contains multiple times.
+    if (
+        len(clocks) == 1
+        and clocks[0] in source_clocks
+        and (
+            len(set(source_clocks)) == 1
+            or any(
+                clocks[0] in _CLOCK.findall(source[item.end() : item.end() + 16])
+                for item in matched
+            )
+        )
+    ):
+        clock = time(*map(int, clocks[0]))
     return day, clock
 
 
