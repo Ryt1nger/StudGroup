@@ -4,21 +4,30 @@ import re
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-_MONTHS = dict(
-    zip(
-        "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split(),
-        range(1, 13),
-        strict=True,
-    )
-)
+_MONTHS = {
+    "января": 1,
+    "февраля": 2,
+    "марта": 3,
+    "апреля": 4,
+    "мая": 5,
+    "июня": 6,
+    "июля": 7,
+    "августа": 8,
+    "сентября": 9,
+    "октября": 10,
+    "ноября": 11,
+    "декабря": 12,
+}
 _RELATIVE = {"вчера": -1, "сегодня": 0, "завтра": 1, "послезавтра": 2, "через неделю": 7}
-_WEEKDAYS = dict(
-    zip(
-        "понедельник вторник среду четверг пятницу субботу воскресенье".split(),
-        range(7),
-        strict=True,
-    )
-)
+_WEEKDAYS = {
+    "понедельник": 0,
+    "вторник": 1,
+    "среду": 2,
+    "четверг": 3,
+    "пятницу": 4,
+    "субботу": 5,
+    "воскресенье": 6,
+}
 _DATE_WORD = re.compile(
     r"(?<!\w)(?:(?P<relative>послезавтра|завтра|сегодня|вчера|через неделю)"
     r"|в (?P<weekday>" + "|".join(_WEEKDAYS) + r")"
@@ -40,9 +49,7 @@ def _day(match, anchor):
         delta = (_WEEKDAYS[match["weekday"]] - anchor.weekday()) % 7
         return anchor + timedelta(days=delta) if delta else None
     years = (
-        [int(match["year"])]
-        if match["year"]
-        else [anchor.year - 1, anchor.year, anchor.year + 1]
+        [int(match["year"])] if match["year"] else [anchor.year - 1, anchor.year, anchor.year + 1]
     )
     candidates = []
     for year in years:
@@ -61,7 +68,7 @@ def _day(match, anchor):
 def resolve_event_date(when_text, source_text, sent_at, timezone):
     """Return verified (day, time or None); never use processing time or guess a range."""
     when, source = _text(when_text), _text(source_text)
-    if not when or not source or sent_at is None or _AMBIGUOUS.search(when):
+    if not when or not source or sent_at is None or _AMBIGUOUS.search(when + " " + source):
         return None
     words, evidence = list(_DATE_WORD.finditer(when)), list(_DATE_WORD.finditer(source))
     if len(words) != 1 or len(evidence) != 1:
@@ -96,5 +103,24 @@ def normalize_event_date(incoming, source_text, sent_at, timezone):
         return incoming
     day, clock = resolved
     # A clock from the model alone cannot supply an exact time absent evidence.
+    starts_at = datetime.combine(day, clock, ZoneInfo(timezone)) if clock else None
+    return incoming.model_copy(update={"starts_on": day, "starts_at": starts_at})
+
+
+def normalize_event_sources(incoming, sources, timezone):
+    """Multiple evidence messages must agree on one date before it is stored."""
+    resolved = set()
+    for source in sources:
+        result = resolve_event_date(incoming.when_text, source.text, source.message_date, timezone)
+        if result is not None:
+            resolved.add(result)
+    if len(resolved) != 1 or incoming.multi_day or incoming.ends_at or incoming.ends_on:
+        return incoming
+    day, clock = resolved.pop()
+    if incoming.starts_at and clock is None:
+        # A text source cannot disprove a time independently confirmed from a poster.
+        if incoming.starts_at.astimezone(ZoneInfo(timezone)).date() == day:
+            return incoming
+        return incoming
     starts_at = datetime.combine(day, clock, ZoneInfo(timezone)) if clock else None
     return incoming.model_copy(update={"starts_on": day, "starts_at": starts_at})

@@ -40,3 +40,25 @@ test('Lesson time and title never overlap at mobile widths', async ({ page }) =>
     expect(await rows.count()).toBeGreaterThan(0);
   }
 });
+
+
+test('Schedule sticky header covers the safe area while the timeline scrolls', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 780 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto('/schedule');
+  const header = page.locator('.pinned');
+  await expect(header).toBeVisible();
+  await page.evaluate(() => {
+    document.documentElement.style.setProperty('--sg-safe-top', '24px');
+    const scroll = document.querySelector<HTMLElement>('.scroll')!;
+    const timeline = document.querySelector<HTMLElement>('.tline');
+    if (timeline) timeline.style.minHeight = '1800px';
+    else document.querySelector<HTMLElement>('.view')!.style.minHeight = '1800px';
+    scroll.scrollTop = 500;
+  });
+  await expect.poll(() => page.evaluate(() => {
+    const header = document.querySelector<HTMLElement>('.pinned')!;
+    const scroll = document.querySelector<HTMLElement>('.scroll')!;
+    return Math.abs(header.getBoundingClientRect().top - scroll.getBoundingClientRect().top);
+  })).toBeLessThan(2);
+});
