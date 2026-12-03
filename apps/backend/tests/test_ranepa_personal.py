@@ -1525,3 +1525,45 @@ def test_editor_future_choice_uses_only_exact_selected_subgroup():
     anonymous = schedule_with_group_fallback(personal, published, group)
     assert anonymous["lessons"][0]["teacher"] is None
     assert anonymous["lessons"][0]["location"] is None
+
+
+def test_confirmed_choice_facts_require_exact_slot_and_unique_configured_subgroup():
+    from studgroup.ranepa_personal import _matching_choice_facts, personal_student_rows
+
+    split = SimpleNamespace(id="split", subject_name="Информатика")
+    options = [
+        SimpleNamespace(id="a", name="Никишов", position=1, signals='["Никишов"]'),
+        SimpleNamespace(id="b", name="Захарченко", position=2, signals='["Захарченко"]'),
+    ]
+    row = {
+        "day": "2026-12-09",
+        "starts": "09:00:00",
+        "ends": "10:20:00",
+        "subject": "Основы информатики",
+        "choice_generic": True,
+    }
+    personal = {"choice_subjects": ["Информатика"], "lessons": [row]}
+    a = {**row, "choice_generic": False, "teacher": "Никишов С.И.", "room": "417"}
+    b = {**a, "teacher": "Захарченко Ю.Ф.", "room": "416"}
+    facts = _matching_choice_facts(personal, row, [a, b], split, options, {"split": "a"})
+    assert facts["teacher"] == "Никишов С.И."
+    assert facts["room"] == "417"
+    assert _matching_choice_facts(personal, row, [a, b], split, options, {}) is None
+    assert (
+        _matching_choice_facts(
+            personal, row, [a, {**a, "room": "500"}], split, options, {"split": "a"}
+        )
+        is None
+    )
+    assert (
+        _matching_choice_facts(
+            personal, row, [{**a, "day": "2026-12-02"}], split, options, {"split": "a"}
+        )
+        is None
+    )
+    row.update(facts)
+    selected = personal_student_rows(personal)[0]
+    assert selected["teacher"] == "Никишов С.И."
+    assert selected["room"] == "417"
+    assert selected["online_url"] is None
+    assert selected["course_url"] is None
