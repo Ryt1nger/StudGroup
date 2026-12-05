@@ -293,11 +293,15 @@ export function createHandlers(baseUrl: string, scenario: Scenario = 'populated'
       if (!start || !end) return apiError('invalid_request', 'Укажите start и end.', 422);
       const variant =
         scenario === 'schedule-clarify' ? 'clarify' : scenario === 'schedule-empty' ? 'empty' : 'ready';
-      return HttpResponse.json(
-        (publicDemo
-          ? buildReviewedSchedule(start, end, now())
-          : buildSchedule(start, end, now(), variant)) satisfies ScheduleResponse,
-      );
+      const schedule = (publicDemo
+        ? buildReviewedSchedule(start, end, now())
+        : buildSchedule(start, end, now(), variant)) satisfies ScheduleResponse;
+      if (scenario === 'schedule-overlap') {
+        schedule.lessons = schedule.lessons.flatMap((lesson) => lesson.subject === 'История России'
+          ? [lesson, { ...lesson, id: lesson.id + '-parallel', subject: 'Культура личности и общества', teacher: 'Колядкин Владимир Александрович', location: 'Актовый зал' }]
+          : [lesson]);
+      }
+      return HttpResponse.json(schedule);
     }),
 
     // Canonical GET /homework (contract 0.3.0): server-side filters, created_at/id ordering, opaque

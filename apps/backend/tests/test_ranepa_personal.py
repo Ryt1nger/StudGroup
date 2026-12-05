@@ -1567,3 +1567,57 @@ def test_confirmed_choice_facts_require_exact_slot_and_unique_configured_subgrou
     assert selected["room"] == "417"
     assert selected["online_url"] is None
     assert selected["course_url"] is None
+
+
+def test_public_simultaneous_alternatives_use_only_exact_complete_own_observation():
+    from studgroup.ranepa_personal import overlay_verified_public
+
+    history = {
+        "day": "2026-12-01",
+        "starts": "09:00:00",
+        "ends": "10:20:00",
+        "subject": "История России",
+        "teacher": "Иванов",
+        "room": "305",
+        "has_alternatives": True,
+    }
+    culture = {
+        **history,
+        "subject": "Культура личности и общества",
+        "teacher": "Колодкин",
+        "room": "Актовый зал",
+        "has_alternatives": False,
+    }
+    own = {**culture, "personal_verified": True, "personal_complete": True}
+    personal = {
+        "start": date(2026, 12, 1),
+        "end": date(2026, 12, 1),
+        "lessons": [own],
+    }
+    rows = [history, culture]
+    result = overlay_verified_public(personal, rows, [history["day"]])
+    assert [row["subject"] for row in result["lessons"]] == [culture["subject"]]
+    assert result["lessons"][0]["schedule_source"] == "public"
+    assert result["lessons"][0]["room"] == "Актовый зал"
+
+    # No narrowing when the own observation is partial, peer-derived, absent
+    # from the public slot, ambiguous, or the public alternative is not marked.
+    for observations in (
+        [],
+        [{**own, "personal_complete": False}],
+        [{**own, "source_scope": "common"}],
+        [{**own, "subject": "Другая дисциплина"}],
+        [{**own, "starts": "09:05:00"}],
+        [own, {**history, "personal_verified": True, "personal_complete": True}],
+    ):
+        personal["lessons"] = observations
+        result = overlay_verified_public(personal, rows, [history["day"]])
+        assert {row["subject"] for row in result["lessons"]} == {
+            history["subject"],
+            culture["subject"],
+        }
+    personal["lessons"] = [own]
+    result = overlay_verified_public(
+        personal, [{**history, "has_alternatives": False}, culture], [history["day"]]
+    )
+    assert len(result["lessons"]) == 2

@@ -686,3 +686,76 @@ def test_new_group_bootstrap_is_claimed_before_regular_refresh(tmp_path):
             await engine.dispose()
 
     asyncio.run(scenario())
+
+
+def test_autonomous_recovery_of_exhausted_transient_jobs_keeps_attempt_identity(tmp_path):
+    async def scenario():
+        engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/transient-recovery.db")
+        try:
+            async with engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+            async with AsyncSession(engine, expire_on_commit=False) as db:
+                group = Group(
+                    id=uuid4(),
+                    telegram_chat_id=-9000,
+                    name="G",
+                    academic_group_code="G",
+                    timezone="Europe/Moscow",
+                )
+                db.add(group)
+                users = [
+                    User(id=uuid4(), telegram_user_id=9000 + i, display_name=f"U{i}")
+                    for i in range(4)
+                ]
+                db.add_all(users)
+                await db.flush()
+                candidates = []
+                for user in users:
+                    db.add(
+                        Membership(
+                            group_id=group.id, user_id=user.id, role="student", status="active"
+                        )
+                    )
+                    candidates.append(CrawlCandidate(group.id, user.id, frozenset({uuid4()})))
+                await db.flush()
+                monday = date(2026, 12, 7)
+                now = datetime(2026, 12, 7, 9, tzinfo=UTC)
+                await enqueue_week(db, monday, candidates, now=now)
+                jobs = (await db.scalars(select(RanepaCrawlJob))).all()
+                by_user = {job.user_id: job for job in jobs}
+                for user, code in zip(
+                    users,
+                    ("parse_failed", "source_unavailable", "captcha", "login_failed"),
+                    strict=True,
+                ):
+                    job = by_user[user.id]
+                    job.state = "running"
+                    job.attempts = 5
+                    job.claimed_at = now
+                    assert await finish(db, job.id, group.id, user.id, failure_code=code, now=now)
+                await enqueue_week(db, monday, candidates, now=now + timedelta(hours=11))
+                assert all(job.state != "queued" for job in jobs)
+                due = now + timedelta(hours=12)
+                await enqueue_week(db, monday, candidates, now=due)
+                assert [by_user[user.id].state for user in users] == [
+                    "queued",
+                    "queued",
+                    "dead_letter",
+                    "failed",
+                ]
+                claimed = await claim_next(db, now=due)
+                assert claimed.attempts == 6
+                assert await finish(
+                    db,
+                    claimed.id,
+                    group.id,
+                    claimed.user_id,
+                    failure_code="parse_failed",
+                    now=due,
+                )
+                await enqueue_week(db, monday, candidates, now=due + timedelta(minutes=1))
+                assert claimed.state == "dead_letter"
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())

@@ -287,11 +287,126 @@ async def watchdog_once(engine, settings, now=None):
         await db.commit()
 
 
+async def schedule_freshness_watchdog(engine, settings, now=None):
+    """Alert on stale actual source data, even while the worker heartbeat is healthy."""
+    from zoneinfo import ZoneInfo
+
+    from sqlalchemy import func
+
+    from studgroup.bot_admin import enqueue_once
+    from studgroup.models import (
+        Group,
+        GroupScheduleSource,
+        Membership,
+        RanepaCrawlJob,
+        RanepaPersonalSnapshot,
+        UserProfile,
+    )
+
+    owner = settings.bot_admin_user_id
+    if type(owner) is not int or owner <= 0:
+        return
+    now = now or datetime.now(UTC)
+    today = now.astimezone(ZoneInfo("Europe/Moscow")).date()
+    monday = today - timedelta(days=today.weekday())
+    lk_cutoff = now - timedelta(hours=14)
+    public_cutoff = now - timedelta(hours=2)
+    async with AsyncSession(engine) as db:
+        master = await db.get(BackgroundProcess, "sdo")
+        if not (
+            settings.ranepa_crawl_enabled
+            if master is None or master.enabled is None
+            else master.enabled
+        ):
+            return
+        public = await db.get(BackgroundProcess, "ranepa_public")
+        public_enabled = (
+            settings.ranepa_public_scan_enabled
+            if public is None or public.enabled is None
+            else public.enabled
+        )
+        stale_public = 0
+        if public_enabled:
+            stale_public = await db.scalar(
+                select(func.count(GroupScheduleSource.group_id))
+                .join(Group, Group.id == GroupScheduleSource.group_id)
+                .where(
+                    Group.status == "active",
+                    GroupScheduleSource.collection_mode == "public",
+                    (
+                        (GroupScheduleSource.last_success_at < public_cutoff)
+                        | (
+                            GroupScheduleSource.last_success_at.is_(None)
+                            & (GroupScheduleSource.updated_at < public_cutoff)
+                        )
+                    ),
+                )
+            )
+        stale_lk = await db.scalar(
+            select(func.count(func.distinct(RanepaCrawlJob.user_id)))
+            .join(Group, Group.id == RanepaCrawlJob.group_id)
+            .join(
+                Membership,
+                (Membership.group_id == RanepaCrawlJob.group_id)
+                & (Membership.user_id == RanepaCrawlJob.user_id),
+            )
+            .join(UserProfile, UserProfile.user_id == RanepaCrawlJob.user_id)
+            .outerjoin(
+                RanepaPersonalSnapshot,
+                (RanepaPersonalSnapshot.group_id == RanepaCrawlJob.group_id)
+                & (RanepaPersonalSnapshot.user_id == RanepaCrawlJob.user_id)
+                & (RanepaPersonalSnapshot.week_start == RanepaCrawlJob.week_start),
+            )
+            .where(
+                Group.status == "active",
+                Membership.status == "active",
+                (
+                    UserProfile.sdu_credential_id.is_not(None)
+                    | UserProfile.sdu_password_encrypted.is_not(None)
+                ),
+                RanepaCrawlJob.week_start == monday,
+                RanepaCrawlJob.created_at < lk_cutoff,
+                (
+                    RanepaPersonalSnapshot.checked_at.is_(None)
+                    | (RanepaPersonalSnapshot.checked_at < lk_cutoff)
+                    | RanepaPersonalSnapshot.identity_verified.is_(False)
+                    | RanepaPersonalSnapshot.source_complete.is_(False)
+                ),
+            )
+        )
+        bucket = int(now.timestamp()) // (12 * 3600)
+        for source, count, hours in (("public", stale_public, 2), ("lk", stale_lk, 14)):
+            if not count:
+                continue
+            label = "Общее расписание, групп" if source == "public" else "ЛК, аккаунтов"
+            await enqueue_once(
+                db,
+                "sendMessage",
+                {
+                    "chat_id": owner,
+                    "text": (
+                        f"⚠️ StudGroup · устаревшие данные\n{label}: {count}.\n"
+                        f"Нет подтверждённого обновления более {hours} ч. "
+                        "Старые данные сохранены. Проверьте диагностику прогонов."
+                    ),
+                },
+                f"{ALERT_PREFIX}schedule-freshness:{source}:{bucket}",
+            )
+        await db.commit()
+
+
 async def monitor_loop(engine, settings):
     """Only this independent lane can deliver process alerts when normal outbox is paused."""
     from studgroup.bot_admin import deliver
 
+    next_freshness_at = 0.0
     while True:
+        if monotonic() >= next_freshness_at:
+            try:
+                await schedule_freshness_watchdog(engine, settings)
+            except Exception as error:  # noqa: BLE001 -- no raw provider errors in alerts
+                LOGGER.warning("schedule_freshness_monitor_failed: %s", type(error).__name__)
+            next_freshness_at = monotonic() + 300
         try:
             await watchdog_once(engine, settings)
             await deliver(engine, settings, control_only=True)
