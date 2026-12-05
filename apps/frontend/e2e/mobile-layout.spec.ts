@@ -68,3 +68,23 @@ test('Schedule sticky header covers the safe area while the timeline scrolls', a
     };
   })).toEqual({ scrolled: true, aligned: true });
 });
+
+
+test('Simultaneous timetable cards remain separate on narrow screens', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto('/schedule?scenario=schedule-overlap');
+  const day = new Date();
+  day.setUTCDate(day.getUTCDate() + 1);
+  while (day.getUTCDay() === 0 || day.getUTCDay() === 6) day.setUTCDate(day.getUTCDate() + 1);
+  await selectCalendarDate(page, day.toISOString().slice(0, 10));
+  const cards = page.locator('.tline .ev');
+  await expect(cards).toHaveCount(5);
+  for (const width of [320, 360, 390, 430]) {
+    await page.setViewportSize({ width, height: 780 });
+    await expect.poll(() => cards.evaluateAll(els => {
+      const boxes = els.map(el => el.getBoundingClientRect()).sort((a, b) => a.top - b.top);
+      return boxes.slice(1).every((box, i) => box.top >= boxes[i]!.bottom + 2);
+    })).toBe(true);
+    await expect(cards.filter({ hasText: 'Культура личности и общества' })).toHaveCount(1);
+  }
+});

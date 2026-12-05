@@ -19,6 +19,7 @@ export const SCENARIOS = [
   'slow',
   'next-current',
   'next-null',
+  'schedule-overlap',
   'schedule-clarify',
   'schedule-empty',
   'schedule-error',
