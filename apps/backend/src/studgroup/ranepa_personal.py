@@ -1167,9 +1167,7 @@ async def _fill_confirmed_subgroup_facts(db, group_id, user_id, personal):
     if member is None:
         return
     choices = (
-        await db.scalars(
-            select(MemberSubgroup).where(MemberSubgroup.membership_id == member.id)
-        )
+        await db.scalars(select(MemberSubgroup).where(MemberSubgroup.membership_id == member.id))
     ).all()
     selected = {choice.split_id: choice.subgroup_id for choice in choices}
     splits = (await db.scalars(select(SubjectSplit).where(SubjectSplit.group_id == group_id))).all()
