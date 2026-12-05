@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import type { LessonOccurrence, PublishedEvent } from '@studgroup/shared-types';
 import { useRanepaFreshnessQuery, useScheduleQuery } from '../../api/queries';
@@ -84,7 +84,7 @@ function Event({ lesson, timeZone, nowMs, isToday, timelineY, offset }: { lesson
       state={{ lesson, timeZone }}
       title={lesson.subject}
       when={`${from} – ${to}`}
-      meta={[online ? 'Онлайн' : lesson.location, lesson.teacher].filter(Boolean).join(' · ')}
+      meta={[lesson.schedule_source === 'lk_preliminary' ? 'Предварительно' : null, lesson.stream_label, online ? 'Онлайн' : lesson.location, lesson.teacher].filter(Boolean).join(' · ')}
       badge={joinNow ? <JoinBadge url={online} /> : null}
       accessory={online ? <i className="vid"><Ic name="video" size={14} /></i> : null}
     />
@@ -103,23 +103,7 @@ export function ScheduleScreen() {
   const days = weekKeys(displayedWeek);
   const selected = days.indexOf(selectedKey);
   const query = useScheduleQuery(days[0]!, days[6]!, allowed);
-  const ranepa = useRanepaFreshnessQuery(days[0]!, days[6]!, allowed);
-  const freshness = ranepa.data;
-  const knownSourceCheck = useRef<string | null>(null);
-
-  // The queue acknowledgment is not a finished crawl. When a worker writes
-  // fresher source data, automatically update the visible calendar.
-  useEffect(() => {
-    const checked = freshness?.last_success_at;
-    if (!checked) return;
-    if (knownSourceCheck.current === null) {
-      knownSourceCheck.current = checked;
-    } else if (knownSourceCheck.current !== checked) {
-      knownSourceCheck.current = checked;
-      void query.refetch();
-    }
-  }, [freshness?.last_success_at, query.refetch]);
-
+  useRanepaFreshnessQuery(days[0]!, days[6]!, allowed);
   const features = useEventCapabilities();
   const groupEvents = useGroupEvents({ start: days[0]!, end: days[6]! });
   const eventItems = groupEvents.data?.events ?? NO_EVENTS;
