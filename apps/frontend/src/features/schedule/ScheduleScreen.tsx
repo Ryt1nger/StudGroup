@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import type { LessonOccurrence, PublishedEvent } from '@studgroup/shared-types';
 import { useRanepaFreshnessQuery, useScheduleQuery } from '../../api/queries';
@@ -20,7 +20,7 @@ import { useEventCapabilities, useGroupEvents } from '../events/api';
 import { groupEventOnDay } from '../events/calendar';
 import { Sec } from '../shared/Sec';
 import { lessonsOfDay } from '../today/DayView';
-import { lessonAt, positionSchedule, scheduleExpansions, scheduleY } from './schedulePosition';
+import { lessonAt, positionSchedule, scheduleCardLayout, scheduleY } from './schedulePosition';
 
 const NO_EVENTS: readonly PublishedEvent[] = [];
 const HR0 = 8;
@@ -62,7 +62,7 @@ function JoinBadge({ url }: { url: string }) {
   );
 }
 
-function Event({ lesson, timeZone, nowMs, isToday, timelineY }: { lesson: LessonOccurrence; timeZone: string; nowMs: number; isToday: boolean; timelineY: (minute: number) => number }) {
+function Event({ lesson, timeZone, nowMs, isToday, timelineY, offset }: { lesson: LessonOccurrence; timeZone: string; nowMs: number; isToday: boolean; timelineY: (minute: number) => number; offset: number }) {
   const start = Date.parse(lesson.starts_at);
   const end = Date.parse(lesson.ends_at);
   const now = isToday && start <= nowMs && nowMs < end;
@@ -79,12 +79,12 @@ function Event({ lesson, timeZone, nowMs, isToday, timelineY }: { lesson: Lesson
       data-end={end}
       data-start-minute={minutesOf(from)}
       data-end-minute={minutesOf(to)}
-      style={{ ...subjectStyle(lesson.subject), top: timelineY(minutesOf(from)), minHeight }}
+      style={{ ...subjectStyle(lesson.subject), top: timelineY(minutesOf(from)) + offset, minHeight }}
       to={`/schedule/lesson/${encodeURIComponent(lesson.id)}`}
       state={{ lesson, timeZone }}
       title={lesson.subject}
       when={`${from} – ${to}`}
-      meta={[lesson.schedule_source === 'lk_preliminary' ? 'Предварительно' : null, lesson.stream_label, online ? 'Онлайн' : lesson.location, lesson.teacher].filter(Boolean).join(' · ')}
+      meta={[online ? 'Онлайн' : lesson.location, lesson.teacher].filter(Boolean).join(' · ')}
       badge={joinNow ? <JoinBadge url={online} /> : null}
       accessory={online ? <i className="vid"><Ic name="video" size={14} /></i> : null}
     />
@@ -103,7 +103,23 @@ export function ScheduleScreen() {
   const days = weekKeys(displayedWeek);
   const selected = days.indexOf(selectedKey);
   const query = useScheduleQuery(days[0]!, days[6]!, allowed);
-  useRanepaFreshnessQuery(days[0]!, days[6]!, allowed);
+  const ranepa = useRanepaFreshnessQuery(days[0]!, days[6]!, allowed);
+  const freshness = ranepa.data;
+  const knownSourceCheck = useRef<string | null>(null);
+
+  // The queue acknowledgment is not a finished crawl. When a worker writes
+  // fresher source data, automatically update the visible calendar.
+  useEffect(() => {
+    const checked = freshness?.last_success_at;
+    if (!checked) return;
+    if (knownSourceCheck.current === null) {
+      knownSourceCheck.current = checked;
+    } else if (knownSourceCheck.current !== checked) {
+      knownSourceCheck.current = checked;
+      void query.refetch();
+    }
+  }, [freshness?.last_success_at, query.refetch]);
+
   const features = useEventCapabilities();
   const groupEvents = useGroupEvents({ start: days[0]!, end: days[6]! });
   const eventItems = groupEvents.data?.events ?? NO_EVENTS;
@@ -112,28 +128,32 @@ export function ScheduleScreen() {
   const ref = useRef<HTMLDivElement>(null);
   const eventsRef = useRef<HTMLDivElement>(null);
   const anchored = useRef('');
-  const [layout, setLayout] = useState<{ key: string; expansions: ReturnType<typeof scheduleExpansions> }>({ key: '', expansions: [] });
+  const [layout, setLayout] = useState<{ key: string; signature: string } & ReturnType<typeof scheduleCardLayout>>({ key: '', signature: '', expansions: [], offsets: [] });
   const key = selected >= 0 ? selectedKey : days[0]!;
   const lessons = data ? lessonsOfDay(data.lessons, key, timeZone) : [];
   const lessonSignature = lessons.map((lesson) =>
     [lesson.id, lesson.starts_at, lesson.ends_at, lesson.subject, lesson.location, lesson.teacher, lesson.online_url, lesson.schedule_source, lesson.stream_label].join(':'),
   ).join('|');
-  const expansions = layout.key === key ? layout.expansions : [];
+  const measured = layout.key === key && layout.signature === lessonSignature ? layout : null;
+  const expansions = measured?.expansions ?? [];
   const timelineY = (minute: number) => scheduleY(minute, PX, expansions);
 
   useLayoutEffect(() => {
     const cards = [...(ref.current?.querySelectorAll<HTMLElement>('.ev') ?? [])];
     if (!cards.length) return;
     const measure = () => {
-      const expanded = scheduleExpansions(cards.map((card) => ({
+      const expanded = scheduleCardLayout(cards.map((card) => ({
         startMinute: Number(card.dataset.startMinute),
         endMinute: Number(card.dataset.endMinute),
         height: card.getBoundingClientRect().height,
       })), PX);
       setLayout((previous) => {
-        if (previous.key === key && previous.expansions.length === expanded.length &&
-            previous.expansions.every((item, i) => item.endMinute === expanded[i]?.endMinute && Math.abs(item.extra - (expanded[i]?.extra ?? 0)) < 0.5)) return previous;
-        return { key, expansions: expanded };
+        if (previous.key === key && previous.signature === lessonSignature &&
+            previous.expansions.length === expanded.expansions.length &&
+            previous.expansions.every((item, i) => item.endMinute === expanded.expansions[i]?.endMinute && Math.abs(item.extra - (expanded.expansions[i]?.extra ?? 0)) < 0.5) &&
+            previous.offsets.length === expanded.offsets.length &&
+            previous.offsets.every((offset, i) => Math.abs(offset - (expanded.offsets[i] ?? 0)) < 0.5)) return previous;
+        return { key, signature: lessonSignature, ...expanded };
       });
     };
     measure();
@@ -242,7 +262,7 @@ export function ScheduleScreen() {
         <div ref={ref} className="tline" style={{ height: timelineY((HR1 - HR0) * 60) + 20 }}>
           {hours}
           {nowOn ? <div className={`nowline${lineBehindLesson ? ' behind-event' : ''}`} style={{ top: nowY }}><span>{clock}</span></div> : null}
-          {lessons.map((lesson) => <Event key={lesson.id} lesson={lesson} timeZone={data.group_timezone} nowMs={nowMs} isToday={key === today} timelineY={timelineY} />)}
+          {lessons.map((lesson, index) => <Event key={lesson.id} lesson={lesson} timeZone={data.group_timezone} nowMs={nowMs} isToday={key === today} timelineY={timelineY} offset={measured?.offsets[index] ?? 0} />)}
         </div>
       ) : null}
     </>

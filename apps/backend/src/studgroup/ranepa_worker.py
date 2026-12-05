@@ -1388,6 +1388,7 @@ async def scan_public_once(engine, today, settings=None):
         except Exception:  # noqa: BLE001
             log_captcha_stage("owner_public_notice_unavailable")
     error = None
+    diagnostic = None
     weeks = ()
     try:
         async with asyncio.timeout(90), async_playwright() as playwright:
@@ -1407,8 +1408,10 @@ async def scan_public_once(engine, today, settings=None):
                 await browser.close()
     except SourceAccessError as failure:
         error = str(failure)
-    except (TimeoutError, PlaywrightError):
+    except (TimeoutError, PlaywrightError) as failure:
         error = "source_unavailable"
+        diagnostic = diagnose_exception(failure)
+        log_captcha_stage(f"public_source_{diagnostic}")
     except Exception:  # noqa: BLE001 -- never publish an unverified result or raw exception
         error = "public_internal"
     async with AsyncSession(engine) as db:
@@ -1436,7 +1439,10 @@ async def scan_public_once(engine, today, settings=None):
                 dedup_key=(
                     f"{notice_key}:finish" if notice_started else f"{notice_key}:error:{group_id}"
                 ),
-                message=f"StudGroup · {code}\n{outcome}\nВремя прогона: {duration}.",
+                message=(
+                    f"StudGroup · {code}\n{outcome}\nВремя прогона: {duration}."
+                    + (f"\nПричина: {error} ({diagnostic or 'unknown'})." if error else "")
+                ),
             )
         except Exception:  # noqa: BLE001
             log_captcha_stage("owner_public_notice_unavailable")
