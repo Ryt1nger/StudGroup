@@ -1096,7 +1096,7 @@ def test_worker_persists_verified_schedule_without_mocking_writer(tmp_path, monk
                 "A-001",
                 "test",
                 "test",
-                date(2026, 11, 16),
+                monday + timedelta(days=5 if state == "lk_partial" else 0),
                 lms_enrichment_enabled=state not in {"lms_disabled", "lk_partial"},
             )
             expected = {"captcha_required": "captcha", "lk_partial": "source_unavailable"}
@@ -1113,7 +1113,9 @@ def test_worker_persists_verified_schedule_without_mocking_writer(tmp_path, monk
                 )
                 if state in {"lms_disabled", "lk_partial"}:
                     snapshots = (await db.scalars(select(RanepaPersonalSnapshot))).all()
-                    assert len(snapshots) == (5 if state == "lk_partial" else 6)
+                    assert len(snapshots) == 5
+                    if state == "lms_disabled":
+                        assert max(row.week_end for row in snapshots) >= monday + timedelta(days=30)
         finally:
             await engine.dispose()
 
@@ -1224,8 +1226,9 @@ def test_failed_month_recheck_after_captcha_is_not_called_site_outage(monkeypatc
 
 @pytest.mark.parametrize("future_month_available", [True, False])
 @pytest.mark.parametrize("lms_enrichment_enabled", [True, False])
-def test_bounded_optional_sdo_discovery_never_invalidates_six_committed_weeks(
-    monkeypatch, future_month_available, lms_enrichment_enabled
+@pytest.mark.parametrize("today", [date(2026, 11, 24), date(2026, 11, 28)])
+def test_bounded_optional_sdo_discovery_never_invalidates_required_weeks(
+    monkeypatch, future_month_available, lms_enrichment_enabled, today
 ):
     from studgroup.ranepa_crawl_trace import CrawlTrace
 
@@ -1322,18 +1325,20 @@ def test_bounded_optional_sdo_discovery_never_invalidates_six_committed_weeks(
             "A-001",
             "login",
             "password",
-            date(2026, 11, 24),
+            today,
             trace=trace,
             stats=stats,
             lms_enrichment_enabled=lms_enrichment_enabled,
         )
     )
-    assert months == [(2026, 11), (2026, 12), (2027, 1)]
-    expected_count = 6 if future_month_available else 5
-    assert outcome == (None if future_month_available else "parse_failed")
+    needs_sixth = lms_enrichment_enabled or today.weekday() >= 5
+    assert months == [(2026, 11), (2026, 12)] + ([(2027, 1)] if needs_sixth else [])
+    expected_count = 6 if needs_sixth and future_month_available else 5
+    success = not needs_sixth or future_month_available
+    assert outcome == (None if success else "parse_failed")
     assert stats.saved_weeks == expected_count
     assert saved == [date(2026, 11, 23) + timedelta(weeks=i) for i in range(expected_count)]
-    if future_month_available:
+    if success:
         assert trace.events[-1]["step"] == "schedule_verified"
     assert any(e["step"] == "sdo_exits_timed_out" for e in trace.events) == lms_enrichment_enabled
 
@@ -1378,3 +1383,13 @@ def test_account_timeout_preserves_complete_snapshots(monkeypatch):
         )
     )
     assert result == "source_unavailable"
+
+
+@pytest.mark.parametrize("weekday", range(7))
+def test_lk_only_month_horizon_is_minimal_and_covers_thirty_days(weekday):
+    monday = date(2026, 11, 30)
+    today = monday + timedelta(days=weekday)
+    weeks = ranepa_worker.lk_week_count(today)
+    assert weeks in {5, 6}
+    assert monday + timedelta(days=7 * weeks - 1) >= today + timedelta(days=30)
+    assert monday + timedelta(days=7 * (weeks - 1) - 1) < today + timedelta(days=30)

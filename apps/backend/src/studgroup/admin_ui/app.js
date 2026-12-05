@@ -490,7 +490,7 @@ async function start(){
   catch(error){$("status").classList.add("error");$("status").textContent="Ошибка входа: "+error.message;}
 }
 
-const processNames={ai:"AI / DeepSeek",sdo:"SDO / RANEPA",telegram_outbox:"Telegram outbox",scheduler:"Scheduler",ranepa_public:"Общее расписание РАНХиГС",ranepa_lms:"LMS / поиск ссылок"};
+const processNames={ai:"AI / DeepSeek",sdo:"ЛК РАНХиГС / основной воркер",telegram_outbox:"Telegram outbox",scheduler:"Scheduler",ranepa_public:"Общее расписание РАНХиГС",ranepa_lms:"LMS / поиск ссылок"};
 const ranepaModes=new Set(["ranepa_public","ranepa_lms"]);
 const processStates={starting:"Инициализация / проверка готовности",running:"Запущен",stopped:"Остановлен",error:"Ошибка / заблокирован",unknown:"Не подтверждён"};
 const queueNames={ai_messages:"AI / сообщения",ai_jobs:"AI / архивная очередь (legacy)",ai_images:"AI / фото",sdo:"SDO",telegram_outbox:"Telegram"};
@@ -552,7 +552,8 @@ function renderProcessControls(data,urgent,current){
     statRow(progress,(current.student||"Студент")+" · "+(current.group||"Группа"),"Попытка "+number(current.attempt)+" · начало "+datetime(current.started_at));
     if(live){
       text(progress,"p","",live.mode==="manual"?"Ручной запуск":"SDO-worker");
-      progressBar(progress,"Прогресс текущего аккаунта",(live.browser_started?1:0)+live.saved_weeks,8, (crawlSteps[live.step]||live.step)+" · недель сохранено "+number(live.saved_weeks)+" / 6");
+      const targetWeeks=live.target_weeks===5?5:6;
+      progressBar(progress,"Прогресс текущего аккаунта",(live.browser_started?1:0)+live.saved_weeks,targetWeeks+2,(crawlSteps[live.step]||live.step)+" · недель сохранено "+number(live.saved_weeks)+" / "+targetWeeks);
     }else{
       progressBar(progress,"Прогресс текущего аккаунта",null,8,"Учётная запись занята; подробный этап пока не получен");
     }

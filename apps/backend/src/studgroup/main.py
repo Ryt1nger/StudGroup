@@ -675,6 +675,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if parent in {"/v1/homework", "/v1/deadlines"}:
                 path = parent + "/{id}"
                 measured_routes.add(path)
+        if (
+            request.method == "GET"
+            and path.startswith("/v1/lessons/")
+            and path.endswith("/subject")
+            and path.count("/") == 4
+        ):
+            path = "/v1/lessons/{id}/subject"
+            measured_routes.add(path)
         if path not in measured_routes:
             return await call_next(request)
         start = perf_counter()
