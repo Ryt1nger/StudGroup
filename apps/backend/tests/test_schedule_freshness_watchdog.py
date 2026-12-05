@@ -58,9 +58,7 @@ def test_stale_schedule_monitor_is_private_deduplicated_and_respects_pause(tmp_p
                         Membership(
                             group_id=group_id, user_id=user_id, role="student", status="active"
                         ),
-                        UserProfile(
-                            user_id=user_id, sdu_credential_id=uuid4(), updated_at=old
-                        ),
+                        UserProfile(user_id=user_id, sdu_credential_id=uuid4(), updated_at=old),
                         GroupScheduleSource(
                             group_id=group_id,
                             collection_mode="public",
@@ -87,8 +85,9 @@ def test_stale_schedule_monitor_is_private_deduplicated_and_respects_pause(tmp_p
                 assert len(notices) == 2
                 assert all(json.loads(row.payload)["chat_id"] == 915 for row in notices)
                 assert all(row.dedup_key.startswith("process-control:") for row in notices)
-                assert any("Общее расписание, групп: 1" in row.payload for row in notices)
-                assert any("ЛК, аккаунтов: 1" in row.payload for row in notices)
+                texts = [json.loads(row.payload)["text"] for row in notices]
+                assert any("Общее расписание, групп: 1" in text for text in texts)
+                assert any("ЛК, аккаунтов: 1" in text for text in texts)
                 source = await db.get(GroupScheduleSource, group_id)
                 source.last_success_at = now + timedelta(hours=12)
                 db.add(

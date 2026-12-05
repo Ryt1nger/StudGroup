@@ -732,9 +732,7 @@ def test_autonomous_recovery_of_exhausted_transient_jobs_keeps_attempt_identity(
                     job.state = "running"
                     job.attempts = 5
                     job.claimed_at = now
-                    assert await finish(
-                        db, job.id, group.id, user.id, failure_code=code, now=now
-                    )
+                    assert await finish(db, job.id, group.id, user.id, failure_code=code, now=now)
                 await enqueue_week(db, monday, candidates, now=now + timedelta(hours=11))
                 assert all(job.state != "queued" for job in jobs)
                 due = now + timedelta(hours=12)
@@ -748,7 +746,12 @@ def test_autonomous_recovery_of_exhausted_transient_jobs_keeps_attempt_identity(
                 claimed = await claim_next(db, now=due)
                 assert claimed.attempts == 6
                 assert await finish(
-                    db, claimed.id, group.id, claimed.user_id, failure_code="parse_failed", now=due,
+                    db,
+                    claimed.id,
+                    group.id,
+                    claimed.user_id,
+                    failure_code="parse_failed",
+                    now=due,
                 )
                 await enqueue_week(db, monday, candidates, now=due + timedelta(minutes=1))
                 assert claimed.state == "dead_letter"
