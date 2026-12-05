@@ -1134,12 +1134,14 @@ a.pcard:active { transform: scale(.98); }
   padding-right: calc(var(--scroll-pad) + var(--right-inset));
 }
 @media (max-width: 360px) { .scroll { --scroll-pad: 12px; } }
+.scroll.schedule-scroll { padding-top: 0; }
 .view > .pinned {
   max-width: 100%;
-  top: var(--top-inset);
+  top: 0;
   margin: 0;
-  padding: 0 0 6px;
+  padding: calc(var(--top-inset) + 16px) 0 6px;
 }
+.tline { isolation: isolate; }
 .pinned .week { margin-bottom: 8px; }
 .pinned .top .tr { flex: 0 0 auto; flex-wrap: nowrap; }
 .schedule-events {

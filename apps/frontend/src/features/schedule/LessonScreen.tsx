@@ -14,7 +14,8 @@ import { useSessionServerNow } from '../../session/SessionProvider';
 import { useGroupTimeZone } from '../../session/useGroupTimeZone';
 import { BackTop } from '../../shell/TopBar';
 import { Float } from '../../shell/AppRoot';
-import { Empty } from '../../ui/Blocks';
+import { Empty, Skeleton } from '../../ui/Blocks';
+import { RequestError } from '../../ui/RequestError';
 import { Ic } from '../../ui/Ic';
 import { useFeedback } from '../../ui/Feedback';
 import { useTelegram } from '../../telegram/TelegramProvider';
@@ -54,16 +55,21 @@ function useLesson(lessonId: string, state: LessonState | null, fallbackTz: stri
   // update. For a remote lesson, re-check the authoritative schedule even
   // when the card was already found in navigation state.
   const isSdo = found?.lesson.location === 'СДО' || Boolean(found?.lesson.course_url);
-  const targetDay = found ? dayKey(Date.parse(found.lesson.starts_at), found.timeZone) : dayKey(nowMs, fallbackTz);
+  // Direct links carry the actual occurrence date in both supported ID formats.
+  // Never look only in the current week when opening a different week's lesson.
+  const encodedDay = lessonId.split(':')[1];
+  const targetDay = found ? dayKey(Date.parse(found.lesson.starts_at), found.timeZone)
+    : encodedDay && /^\d{4}-\d{2}-\d{2}$/.test(encodedDay) && Number.isFinite(Date.parse(encodedDay))
+      ? encodedDay : dayKey(nowMs, fallbackTz);
   const days = weekKeys(targetDay);
-  const week = useScheduleQuery(days[0]!, days[6]!, found === null || isSdo, isSdo);
+  const week = useScheduleQuery(days[0]!, days[6]!, found === null || isSdo, isSdo, true);
   if (week.data) {
     const fresh = week.data.lessons.find((l) => l.id === lessonId);
     if (fresh && (!found || (isSdo && week.isFetchedAfterMount))) {
       found = { lesson: fresh, timeZone: week.data.group_timezone };
     }
   }
-  return { found, loading: found === null && week.isPending };
+  return { found, loading: found === null && (week.isPending || week.isFetching), error: week.isError ? week.error : null, retry: week.refetch };
 }
 
 function relative(startMs: number, endMs: number, nowMs: number): { text: string; kind: 'now' | 'done' | 'soon' } {
@@ -136,7 +142,7 @@ export function LessonScreen() {
   const deviceNow = useServerNow(undefined, 0);
   const sessionNow = useSessionServerNow();
   const nowMs = sessionNow() ?? deviceNow;
-  const { found, loading } = useLesson(lessonId, location.state as LessonState | null, sessionTz, nowMs);
+  const { found, loading, error, retry } = useLesson(lessonId, location.state as LessonState | null, sessionTz, nowMs);
   const subject = useLessonSubjectQuery(found ? lessonId : '');
   const { toggle, busy } = useToggleDone();
 
@@ -144,7 +150,9 @@ export function LessonScreen() {
     return (
       <>
         <BackTop fallback="/schedule" />
-        {loading ? null : (
+        {loading ? <Skeleton label={ru.states.loading} /> : error ? (
+          <RequestError error={error} onRetry={() => void retry()} homeLink />
+        ) : (
           <>
             <Empty title={ru.schedule.lesson.notFoundTitle} body={ru.schedule.lesson.notFoundBody} />
             <div className="morew"><Link className="btn on sbtn" to="/schedule" replace>{ru.schedule.lesson.back}</Link></div>

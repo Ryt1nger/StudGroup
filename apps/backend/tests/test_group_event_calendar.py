@@ -195,3 +195,41 @@ def test_ended_event_leaves_upcoming_and_remains_in_retained_history(client, mon
     assert listing(client, upcoming=True) == []
     assert [item["id"] for item in listing(client, status="all")] == [str(event.id)]
     assert client.get(f"/v1/group-events/{event.id}", headers=AUTH).status_code == 200
+
+
+def test_legacy_text_event_archives_from_original_message_without_ai(client):
+    from test_processing import source
+
+    from studgroup.analysis.event_lifetime import payload_hash
+    from studgroup.analysis.group_events import capture_event, repair_legacy_event_dates
+    from studgroup.analysis.image_contracts import ImageEvent
+    from studgroup.models import GroupEvent
+
+    source(client, mid=71, text="Завтра будет встреча")
+    now = datetime.now(UTC)
+
+    async def repair():
+        async with AsyncSession(client.app.state.engine) as db:
+            raw = await db.scalar(select(RawMessage).where(RawMessage.telegram_message_id == 71))
+            raw.message_date = now - timedelta(days=2)
+            payload = ImageEvent(title="Встреча", when_text="завтра", audience="group")
+            await capture_event(db, raw.group_id, raw, payload, now)
+            event = await db.scalar(select(GroupEvent))
+            assert event is not None
+            event.payload_json = payload.model_dump_json()
+            event.approved_payload_sha256 = payload_hash(event.payload_json)
+            event.event_end_date = None
+            expires = event.delete_at
+            await db.flush()
+            assert await repair_legacy_event_dates(db, now) == 1
+            assert await repair_legacy_event_dates(db, now) == 0
+            assert event.delete_at == expires
+            event_id = str(event.id)
+            await db.commit()
+            return event_id
+
+    event_id = asyncio.run(repair())
+    assert listing(client, upcoming=True) == []
+    history = listing(client, status="all")
+    assert history[0]["id"] == event_id
+    assert history[0]["starts_on"] is not None

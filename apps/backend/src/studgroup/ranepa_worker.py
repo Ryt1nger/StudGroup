@@ -54,10 +54,12 @@ from studgroup.ranepa_crawl_guard import (
 from studgroup.ranepa_crawl_jobs import FAST_RETRY_DIAGNOSTICS, claim_next, enqueue_week, finish
 from studgroup.ranepa_crawl_notifications import (
     CrawlRunStats,
+    duration_text,
     failed_account_line,
     notify_account_crawl_result,
     notify_batch_report,
     notify_captcha_detected,
+    notify_schedule_event,
     notify_successful_crawl,
     recover_account_crawl_notifications,
     successful_account_line,
@@ -345,12 +347,20 @@ async def _process_one(
         student = await db.get(User, user_id)
         profile = await db.get(UserProfile, user_id)
         student_name = owner_student_name(student, profile)
+        lms_override = await process_override(db, "ranepa_lms")
+        lms_enrichment_enabled = (
+            settings.ranepa_lms_enrichment_enabled if lms_override is None else lms_override
+        )
+        if trace is not None:
+            trace.lk_only = not lms_enrichment_enabled
+            trace.target_weeks = 6 if lms_enrichment_enabled else lk_week_count(today)
 
         async def notify_finalized_attempt(
             failure_code: str | None, *, detail: str | None = None
         ) -> None:
             if (
                 not settings.ranepa_crawl_notify_account_results_enabled
+                and not (trace is not None and trace.lk_only)
                 and failure_code != "captcha"
             ):
                 return
@@ -426,7 +436,9 @@ async def _process_one(
                         attempt=attempt,
                         failure_code="login_failed",
                         stats=account_stats,
-                        notification_pending=settings.ranepa_crawl_notify_account_results_enabled,
+                        notification_pending=(
+                            settings.ranepa_crawl_notify_account_results_enabled or trace.lk_only
+                        ),
                     )
                 )
             await db.commit()
@@ -451,11 +463,21 @@ async def _process_one(
         code = group.academic_group_code
         credential_id = profile.sdu_credential_id
         account_identity = (credential_id, profile.sdu_account_epoch)
-        lms_override = await process_override(db, "ranepa_lms")
-        lms_enrichment_enabled = (
-            settings.ranepa_lms_enrichment_enabled if lms_override is None else lms_override
-        )
         await db.commit()
+    if not lms_enrichment_enabled:
+        try:
+            await notify_schedule_event(
+                engine,
+                owner_id=settings.bot_admin_user_id,
+                dedup_key=f"ranepa-lk-start:{job_id}:{attempt}",
+                message=(
+                    "▶️ StudGroup · начался прогон ЛК\n"
+                    f"Студент: {student_name[:120]} · группа: {group.name[:120]}.\n"
+                    "Сбор расписания. СДО/LMS выключено."
+                ),
+            )
+        except Exception:  # noqa: BLE001
+            log_captcha_stage("owner_account_notice_unavailable")
     async with live_progress(
         engine,
         settings,
@@ -632,7 +654,9 @@ async def _process_one(
                     failure_code=failure,
                     stats=account_stats,
                     notification_pending=(
-                        settings.ranepa_crawl_notify_account_results_enabled or failure == "captcha"
+                        settings.ranepa_crawl_notify_account_results_enabled
+                        or trace.lk_only
+                        or failure == "captcha"
                     ),
                 )
             )
@@ -711,6 +735,11 @@ async def _process_one(
         )
         log_captcha_stage(f"pilot_finished_{category}")
     return "succeeded" if failure is None else "failed"
+
+
+def lk_week_count(today: date) -> int:
+    """Full weeks required to cover today through today + 30 inclusive."""
+    return (today.weekday() + 30) // 7 + 1
 
 
 async def _collect(
@@ -944,7 +973,11 @@ async def _collect(
                 sdo_discovery_deadline = monotonic() + MAX_SDO_SCAN_TOTAL_SECONDS
                 monday = today - timedelta(days=today.weekday())
                 month_cache = {}
-                for offset in range(6):
+                # The rolling month needs five or six complete weeks depending
+                # on weekday. Do not fetch a non-required, unpublished sixth
+                # week in LK-only mode and label a valid month a failure.
+                week_count = 6 if lms_enrichment_enabled else lk_week_count(today)
+                for offset in range(week_count):
                     week_start = monday + timedelta(weeks=offset)
                     week_end = week_start + timedelta(days=6)
                     # A boundary week must be checked against both calendar months.
@@ -1337,6 +1370,23 @@ async def scan_public_once(engine, today, settings=None):
     if target is None:
         return "idle"
     group_id, code, group_uuid, token = target
+    started = monotonic()
+    notice_key = f"ranepa-public-progress:{int(datetime.now(UTC).timestamp()) // 900}"
+    notice_started = False
+    if settings is not None:
+        try:
+            notice_started = await notify_schedule_event(
+                engine,
+                owner_id=settings.bot_admin_user_id,
+                dedup_key=f"{notice_key}:start",
+                message=(
+                    "▶️ StudGroup · прогон общего расписания\n"
+                    f"Академическая группа: {code}.\n"
+                    "Последовательный публичный обход, без входа в ЛК."
+                ),
+            )
+        except Exception:  # noqa: BLE001
+            log_captcha_stage("owner_public_notice_unavailable")
     error = None
     weeks = ()
     try:
@@ -1369,8 +1419,28 @@ async def scan_public_once(engine, today, settings=None):
             await db.commit()
         except Exception:  # noqa: BLE001 -- incomplete transaction must not publish
             await db.rollback()
-            return "public_failed"
-    return "public_updated" if finished and error is None else "public_failed"
+            finished = False
+            error = "publication_failed"
+    successful = finished and error is None
+    if settings is not None and (notice_started or not successful):
+        try:
+            duration = duration_text(int((monotonic() - started) * 1000))
+            outcome = (
+                f"✅ Общее расписание обновлено: {len(weeks)} недели."
+                if successful
+                else "⚠️ Общее расписание не обновлено; прежние данные сохранены."
+            )
+            await notify_schedule_event(
+                engine,
+                owner_id=settings.bot_admin_user_id,
+                dedup_key=(
+                    f"{notice_key}:finish" if notice_started else f"{notice_key}:error:{group_id}"
+                ),
+                message=f"StudGroup · {code}\n{outcome}\nВремя прогона: {duration}.",
+            )
+        except Exception:  # noqa: BLE001
+            log_captcha_stage("owner_public_notice_unavailable")
+    return "public_updated" if successful else "public_failed"
 
 
 async def run_forever(settings: Settings):

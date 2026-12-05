@@ -84,7 +84,7 @@ export const api = {
   today: (day: 'today' | 'tomorrow' = 'today'): Promise<TodayResponse> =>
     unwrap(getToday({ query: { day } })),
   lessonSubject: (id: string): Promise<LessonSubjectResponse> =>
-    unwrap(getLessonSubject({ path: { lesson_id: id } })),
+    unwrap(withRequestTimeout((signal) => getLessonSubject({ path: { lesson_id: id }, signal }))),
   subjects: (): Promise<SubjectListResponse> => unwrap(listSubjects()),
   deadlines: (archive = false, review = false) =>
     unwrap(listAcademicDeadlines({ query: { archive, ...(review ? { review: true } : {}) } })),
@@ -153,6 +153,7 @@ export function useLessonSubjectQuery(id: string) {
     queryFn: () => api.lessonSubject(id),
     enabled: id !== '',
     ...detailQueryOptions,
+    retry: shouldRetryCard,
   });
 }
 
@@ -272,16 +273,16 @@ export function useRequestRanepaRefresh() {
   });
 }
 
-export function useScheduleQuery(start: string, end: string, enabled = true, refreshOnMount = false) {
+export function useScheduleQuery(start: string, end: string, enabled = true, refreshOnMount = false, recoverCard = false) {
   return useQuery({
     queryKey: queryKeys.schedule(start, end),
     queryFn: () => api.schedule(start, end),
     enabled,
     ...scheduleQueryOptions,
     refetchInterval: 120_000,
-    // A 5xx must display an actionable error rather than chaining 3 long
-    // sequential HTTP waits while the customer sees only a skeleton.
-    retry: false,
+    // Keep the main calendar's bounded loading behavior. A lesson opened
+    // directly may recover from one temporary failure without another tap.
+    retry: recoverCard ? (count, error) => count < 1 && shouldRetryCard(count, error) : false,
     ...(refreshOnMount ? { refetchOnMount: 'always' as const } : {}),
   });
 }

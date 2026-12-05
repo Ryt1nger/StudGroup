@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { selectCalendarDate } from './selectCalendarDate';
 
 test('Today, Schedule and Subjects fit narrow mobile viewports', async ({ page }) => {
   for (const width of [320, 360, 375, 390, 430]) {
@@ -39,4 +40,31 @@ test('Lesson time and title never overlap at mobile widths', async ({ page }) =>
     }))).not.toContain(false);
     expect(await rows.count()).toBeGreaterThan(0);
   }
+});
+
+
+test('Schedule sticky header covers the safe area while the timeline scrolls', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 780 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto('/schedule');
+  const header = page.locator('.pinned');
+  await expect(header).toBeVisible();
+  const day = new Date();
+  day.setUTCDate(day.getUTCDate() + 1);
+  while (day.getUTCDay() === 0 || day.getUTCDay() === 6) day.setUTCDate(day.getUTCDate() + 1);
+  await selectCalendarDate(page, day.toISOString().slice(0, 10));
+  await expect(page.locator('.tline .ev').first()).toBeVisible();
+  await page.evaluate(() => {
+    document.documentElement.style.setProperty('--sg-safe-top', '24px');
+    document.querySelector<HTMLElement>('.tline')!.style.minHeight = '1800px';
+  });
+  await expect.poll(() => page.evaluate(() => {
+    const header = document.querySelector<HTMLElement>('.pinned')!;
+    const scroll = document.querySelector<HTMLElement>('.scroll')!;
+    scroll.scrollTop = 500;
+    return {
+      scrolled: scroll.scrollTop >= 400,
+      aligned: Math.abs(header.getBoundingClientRect().top - scroll.getBoundingClientRect().top) < 2,
+    };
+  })).toEqual({ scrolled: true, aligned: true });
 });

@@ -1452,3 +1452,118 @@ def test_public_overlay_retains_only_nonconflicting_complete_own_lk_observations
     assert not rows["Дополнительная дисциплина"].get("personal_only")
     assert rows["История"]["schedule_source"] == "public"
     assert not own.get("schedule_source")
+
+
+def test_future_choice_teacher_without_lesson_type_uses_only_unambiguous_own_memory():
+    from studgroup.ranepa_personal import _remembered_choice, personal_student_rows
+    from studgroup.subject_identity import match_key
+
+    day = "2026-12-08"
+    subject = "Элективные дисциплины"
+    row = {
+        "day": day,
+        "starts": "10:40:00",
+        "ends": "12:00:00",
+        "subject": subject,
+        "choice_generic": True,
+    }
+    prefix = f"2026-fall|{match_key(subject)}|"
+    record = {
+        "stream_label": "Футбол",
+        "teacher": "Иванов",
+        "checked_at": "2026-12-01T10:00:00+00:00",
+    }
+    personal = {"lessons": [row], "choice_memory": {prefix: record}}
+    selected = personal_student_rows(personal)[0]
+    assert selected["teacher"] == "Иванов"
+    assert selected["room"] is None
+    assert selected["personalization_source"] == "memory"
+    personal["choice_memory"][prefix + "лекция"] = {**record, "teacher": "Петров"}
+    assert _remembered_choice(personal, row)["teacher"] is None
+
+
+def test_editor_future_choice_uses_only_exact_selected_subgroup():
+    group = SimpleNamespace(timezone="Europe/Moscow", first_week_anchor=None)
+    subject = "Элективные дисциплины"
+    personal = {
+        "start": date(2026, 12, 8),
+        "end": date(2026, 12, 8),
+        "complete": False,
+        "choice_subjects": [subject],
+        "lessons": [],
+    }
+    row = {
+        "id": "editor:1",
+        "subject": subject,
+        "teacher": "Иванов",
+        "location": "305",
+        "starts_at": "2026-12-08T10:40:00+03:00",
+        "ends_at": "2026-12-08T12:00:00+03:00",
+        "status": "scheduled",
+        "subgroup_id": "selected",
+    }
+    published = {
+        "week_state": "ready",
+        "selected_week": None,
+        "lessons": [
+            row,
+            {
+                **row,
+                "id": "editor:2",
+                "subgroup_id": "other",
+                "teacher": "Петров",
+                "location": "405",
+            },
+        ],
+    }
+    result = schedule_with_group_fallback(
+        personal, published, group, selected_subgroup_ids=["selected"]
+    )
+    assert len(result["lessons"]) == 1
+    assert result["lessons"][0]["teacher"] == "Иванов"
+    assert result["lessons"][0]["location"] == "305"
+    anonymous = schedule_with_group_fallback(personal, published, group)
+    assert anonymous["lessons"][0]["teacher"] is None
+    assert anonymous["lessons"][0]["location"] is None
+
+
+def test_confirmed_choice_facts_require_exact_slot_and_unique_configured_subgroup():
+    from studgroup.ranepa_personal import _matching_choice_facts, personal_student_rows
+
+    split = SimpleNamespace(id="split", subject_name="Информатика")
+    options = [
+        SimpleNamespace(id="a", name="Никишов", position=1, signals='["Никишов"]'),
+        SimpleNamespace(id="b", name="Захарченко", position=2, signals='["Захарченко"]'),
+    ]
+    row = {
+        "day": "2026-12-09",
+        "starts": "09:00:00",
+        "ends": "10:20:00",
+        "subject": "Основы информатики",
+        "choice_generic": True,
+    }
+    personal = {"choice_subjects": ["Информатика"], "lessons": [row]}
+    a = {**row, "choice_generic": False, "teacher": "Никишов С.И.", "room": "417"}
+    b = {**a, "teacher": "Захарченко Ю.Ф.", "room": "416"}
+    facts = _matching_choice_facts(personal, row, [a, b], split, options, {"split": "a"})
+    assert facts["teacher"] == "Никишов С.И."
+    assert facts["room"] == "417"
+    assert _matching_choice_facts(personal, row, [a, b], split, options, {}) is None
+    assert (
+        _matching_choice_facts(
+            personal, row, [a, {**a, "room": "500"}], split, options, {"split": "a"}
+        )
+        is None
+    )
+    assert (
+        _matching_choice_facts(
+            personal, row, [{**a, "day": "2026-12-02"}], split, options, {"split": "a"}
+        )
+        is None
+    )
+    row.update(facts)
+    selected = personal_student_rows(personal)[0]
+    assert selected["teacher"] == "Никишов С.И."
+    assert selected["room"] == "417"
+    assert selected["online_url"] is None
+    assert selected["course_url"] is None
