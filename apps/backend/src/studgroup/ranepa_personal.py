@@ -18,6 +18,7 @@ from studgroup.models import (
     MemberSubgroup,
     RanepaMaterializationReceipt,
     RanepaPersonalSnapshot,
+    Subgroup,
     SubjectSplit,
     UserProfile,
 )
@@ -37,6 +38,7 @@ from studgroup.ranepa_schedule import (
     normalized,
 )
 from studgroup.ranepa_storage import encode_rows, verified_public_period_state
+from studgroup.subgroups import recognise
 from studgroup.subject_identity import match_key, subject_uuid
 
 # RANEPA uses broader official labels than the subgroup setup shown to students. Keep these
@@ -168,10 +170,12 @@ def _remembered_choice(personal, row):
     if len(streams) != 1 or not next(iter(streams)):
         return None
     latest = max(candidates, key=lambda item: item["checked_at"])
+    teachers = {normalized(item.get("teacher")) for item in candidates}
+    # Without a lesson type, reuse a teacher only if all matching records agree.
     # Room is occurrence-specific. Only a matching source row can confirm it.
     return {
         "stream_label": latest["stream_label"],
-        "teacher": latest.get("teacher") if kind else None,
+        "teacher": latest.get("teacher") if len(teachers) == 1 and next(iter(teachers)) else None,
         "personalization_source": "memory",
     }
 
@@ -214,6 +218,7 @@ def personal_student_rows(personal, additional=()):
             representative = active[0] if active else variants[0]
             selected = _generic_choice(representative)
             selected["cancelled"] = not active
+            selected["lesson_type"] = representative.get("lesson_type")
             if representative.get("schedule_source"):
                 selected["schedule_source"] = representative["schedule_source"]
             # Ambiguous or cancelled data is not a reason to guess from memory.
@@ -222,6 +227,16 @@ def personal_student_rows(personal, additional=()):
             )
             if remembered:
                 selected.update(remembered)
+            if active and not own:
+                confirmed = [row for row in active if row.get("confirmed_subgroup_facts")]
+                if len(confirmed) == 1:
+                    selected.update(
+                        {
+                            field: confirmed[0].get(field)
+                            for field in ("teacher", "room", "stream_label", "lesson_type")
+                        }
+                    )
+                    selected.pop("personalization_source", None)
             selected["choice_slot"] = True
         result.append(selected)
     return sorted(result, key=lambda row: (row["day"], row["starts"], row["subject"]))
@@ -1079,7 +1094,122 @@ async def personal_with_group_fallback(db, group_id, user_id, start: date, end: 
             for value in checks
             if value is not None
         )
+    await _fill_confirmed_subgroup_facts(db, group_id, user_id, result)
     return result
+
+
+def _matching_choice_facts(personal, row, candidates, split, subgroup_options, selected):
+    """Match only an exact dated occurrence, never an old room or another account's links."""
+    configured = personal.get("choice_subjects", ())
+    key = _choice_slot(row, configured)
+    remembered = _remembered_choice(personal, row) if split is None else None
+    if split is not None and split.id not in selected:
+        return None
+    if split is None and not remembered:
+        return None
+    matches = {}
+    for item in candidates:
+        if (
+            item.get("source_scope") in {"common", "subgroup"}
+            or item.get("personal_only")
+            or item.get("choice_generic")
+            or item.get("cancelled")
+            or _choice_slot(item, configured) != key
+        ):
+            continue
+        if split is not None:
+            recognised = recognise(subgroup_options, text=item.get("teacher") or "")
+            if recognised is None or recognised.id != selected[split.id]:
+                continue
+        elif normalized(item.get("subgroup_hint")) != normalized(remembered["stream_label"]):
+            continue
+        if not normalized(item.get("teacher")):
+            continue
+        identity = tuple(
+            normalized(item.get(field))
+            for field in ("teacher", "room", "subgroup_hint", "lesson_type")
+        )
+        matches.setdefault(identity, item)
+    if len(matches) != 1:
+        return None
+    match = next(iter(matches.values()))
+    return {
+        "teacher": match.get("teacher"),
+        "room": match.get("room"),
+        "stream_label": match.get("subgroup_hint"),
+        "lesson_type": match.get("lesson_type"),
+        "confirmed_subgroup_facts": True,
+    }
+
+
+async def _fill_confirmed_subgroup_facts(db, group_id, user_id, personal):
+    """Restore shared academic facts, with no transfer of account-private course URLs."""
+    configured = personal.get("choice_subjects", ())
+    own_slots = {
+        _choice_slot(row, configured)
+        for row in personal["lessons"]
+        if row.get("personal_verified") and not row.get("choice_generic")
+    }
+    missing = {}
+    for row in personal["lessons"]:
+        key = _choice_slot(row, configured)
+        if not row.get("cancelled") and key not in own_slots and _choice_known(row, configured):
+            missing.setdefault(key, row)
+    if not missing:
+        return
+    member = await db.scalar(
+        select(Membership).where(
+            Membership.group_id == group_id,
+            Membership.user_id == user_id,
+            Membership.status == "active",
+        )
+    )
+    if member is None:
+        return
+    choices = (
+        await db.scalars(select(MemberSubgroup).where(MemberSubgroup.membership_id == member.id))
+    ).all()
+    selected = {choice.split_id: choice.subgroup_id for choice in choices}
+    splits = (await db.scalars(select(SubjectSplit).where(SubjectSplit.group_id == group_id))).all()
+    options = (
+        await db.scalars(select(Subgroup).where(Subgroup.split_id.in_([s.id for s in splits])))
+    ).all()
+    snapshots = (
+        await db.scalars(
+            select(RanepaPersonalSnapshot)
+            .join(
+                Membership,
+                (Membership.group_id == RanepaPersonalSnapshot.group_id)
+                & (Membership.user_id == RanepaPersonalSnapshot.user_id),
+            )
+            .where(
+                RanepaPersonalSnapshot.group_id == group_id,
+                RanepaPersonalSnapshot.identity_verified.is_(True),
+                RanepaPersonalSnapshot.source_complete.is_(True),
+                RanepaPersonalSnapshot.week_start <= personal["end"],
+                RanepaPersonalSnapshot.week_end >= personal["start"],
+                Membership.status == "active",
+            )
+        )
+    ).all()
+    by_slot = {}
+    for snapshot in snapshots:
+        for lesson in json.loads(snapshot.rows_json):
+            key = _choice_slot(lesson, configured)
+            if key in missing:
+                by_slot.setdefault(key, []).append(lesson)
+    for key, row in missing.items():
+        split = _split_for_ranepa_subject(splits, row["subject"])
+        facts = _matching_choice_facts(
+            personal,
+            row,
+            by_slot.get(key, ()),
+            split,
+            [option for option in options if split is not None and option.split_id == split.id],
+            selected,
+        )
+        if facts is not None:
+            row.update(facts)
 
 
 async def _personal_with_group_fallback(db, group_id, user_id, start: date, end: date):
@@ -1419,7 +1549,7 @@ def schedule_projection(personal, group, *, additional=(), keep_choice=False):
     }
 
 
-def schedule_with_group_fallback(personal, published, group):
+def schedule_with_group_fallback(personal, published, group, *, selected_subgroup_ids=()):
     """Merge individual occurrences without treating an absent row as cancellation.
 
     The published occurrence retains its stable public ID. Only an explicit
@@ -1468,17 +1598,40 @@ def schedule_with_group_fallback(personal, published, group):
     result = [
         row for row in published_rows if _choice_slot(raw(row), configured) not in choice_keys
     ]
+    selected_ids = {str(value) for value in selected_subgroup_ids}
     for key, variants in published_choices.items():
-        if any(
-            _choice_slot(raw(row), configured) == key and row.get("choice_slot")
-            for row in personal_view["lessons"]
-        ):
-            continue
         active = [row for row in variants if row.get("status") != "cancelled"]
+        matched = [row for row in active if str(row.get("subgroup_id")) in selected_ids]
+        signatures = {
+            (normalized(row.get("teacher")), normalized(row.get("location"))) for row in matched
+        }
+        selected = matched[0] if len(signatures) == 1 else None
+        existing = [
+            row
+            for row in personal_view["lessons"]
+            if _choice_slot(raw(row), configured) == key and row.get("choice_slot")
+        ]
+        if existing:
+            # Editor-authored dates may fill an exact chosen subgroup, never a peer's
+            # private LK data. Verified personal facts and public coverage still win.
+            if len(existing) == 1 and selected and existing[0]["status"] != "cancelled":
+                target = existing[0]
+                if not target.get("teacher") or (
+                    normalized(target.get("teacher")) == normalized(selected.get("teacher"))
+                ):
+                    for field in ("teacher", "location"):
+                        if not target.get(field):
+                            target[field] = selected.get(field)
+            continue
         if active:
-            row = dict(active[0])
-            row.update(teacher=None, location=None, online_url=None, course_url=None)
-            row.pop("subgroup_id", None)
+            row = dict(selected or active[0])
+            row.update(online_url=None, course_url=None)
+            if selected is None:
+                row.update(teacher=None, location=None)
+                row.pop("subgroup_id", None)
+                remembered = _remembered_choice(personal, raw(row))
+                if remembered:
+                    row.update(remembered)
             result.append(row)
     conflicts = 0
 

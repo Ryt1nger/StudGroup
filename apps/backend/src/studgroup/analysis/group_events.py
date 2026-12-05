@@ -7,6 +7,11 @@ from datetime import UTC, datetime
 
 from sqlalchemy import delete, or_, select
 
+from studgroup.analysis.event_dates import (
+    normalize_event_date,
+    normalize_event_sources,
+    relative_date_words,
+)
 from studgroup.analysis.image_contracts import ImageEvent
 from studgroup.analysis.image_jobs import utc
 from studgroup.api import ApiError
@@ -18,14 +23,19 @@ def title_key(text):
 
 
 def fingerprint(event):
-    # Same convention as candidates.EventRecord (title + when_text), extended only when
-    # a normalized timestamp is supplied instead of original date words.
-    when = event.when_text or (
+    # Preserve legacy identity for explicit posters. Relative words need a resolved
+    # date, otherwise separate meetings announced as "tomorrow" collide.
+    resolved = (
         event.starts_at.isoformat()
         if event.starts_at
         else event.starts_on.isoformat()
         if event.starts_on
         else ""
+    )
+    when = (
+        resolved
+        if resolved and relative_date_words(event.when_text)
+        else event.when_text or resolved
     )
     return hashlib.sha256(f"{title_key(event.title)}|{title_key(when)}".encode()).hexdigest()
 
@@ -56,11 +66,18 @@ def snapshot(db, event, origin, now, actor=None):
     )
 
 
-async def capture_event(db, group_id, raw, incoming, now, job=None):
+async def capture_event(db, group_id, raw, incoming, now, job=None, *, date_anchored=False):
     if raw.group_id != group_id or utc(raw.delete_at) <= now:
         raise ValueError("event_source_outside_group")
     # Same group lock for candidate and image findings; event uniqueness is also enforced by SQL.
-    await db.scalar(select(Group).where(Group.id == group_id).with_for_update())
+    group = await db.scalar(select(Group).where(Group.id == group_id).with_for_update())
+    if group is not None and not date_anchored:
+        if job is None:
+            incoming = normalize_event_date(incoming, raw.text, raw.message_date, group.timezone)
+        else:
+            incoming = normalize_event_sources(
+                incoming, [raw], group.timezone, preserve_image_time=True
+            )
     if incoming.existing_event_id:
         event = await db.scalar(
             select(GroupEvent)
@@ -256,6 +273,7 @@ async def capture_candidates(db, group_id, validation, data, now):
             audience=record.audience.scope,
             audience_label=record.audience.label,
         )
+        sources = []
         for reference in record.evidence:
             raw = await db.scalar(
                 select(RawMessage).where(
@@ -266,7 +284,12 @@ async def capture_candidates(db, group_id, validation, data, now):
                 )
             )
             if raw:
-                await capture_event(db, group_id, raw, incoming, now)
+                sources.append(raw)
+        group = await db.get(Group, group_id)
+        if group is not None:
+            incoming = normalize_event_sources(incoming, sources, group.timezone)
+        for raw in sources:
+            await capture_event(db, group_id, raw, incoming, now, date_anchored=True)
 
 
 async def verified(db, event, now):
@@ -419,9 +442,60 @@ async def retained_sources(db, event, now):
     ).all()
 
 
+async def repair_legacy_event_dates(db, now):
+    """Repair only source-backed, automatically published records; never extend retention."""
+    from studgroup.analysis.event_lifetime import approved_snapshot, payload_hash, retention_end
+
+    rows = (
+        await db.execute(
+            select(GroupEvent, RawMessage, Group.timezone)
+            .join(GroupEventSource, GroupEventSource.event_id == GroupEvent.id)
+            .join(RawMessage, RawMessage.id == GroupEventSource.raw_message_id)
+            .join(Group, Group.id == GroupEvent.group_id)
+            .where(
+                GroupEvent.state == "active",
+                GroupEvent.manual_lock.is_(False),
+                GroupEvent.delete_at > now,
+                GroupEventSource.apply_state == "applied",
+                GroupEventSource.image_job_id.is_(None),
+                RawMessage.group_id == GroupEvent.group_id,
+                RawMessage.revision == GroupEventSource.source_revision,
+                RawMessage.delete_at > now,
+            )
+            .with_for_update(of=GroupEvent)
+        )
+    ).all()
+    grouped = {}
+    for event, raw, timezone in rows:
+        grouped.setdefault(event.id, (event, [], timezone))[1].append(raw)
+    repaired = 0
+    for event, sources, timezone in grouped.values():
+        if not approved_snapshot(event):
+            continue
+        payload = ImageEvent.model_validate_json(event.payload_json)
+        corrected = normalize_event_sources(payload, sources, timezone)
+        if corrected == payload:
+            continue
+        try:
+            end_date, _expires = retention_end(corrected, timezone)
+        except ApiError:
+            continue
+        event.payload_json = corrected.model_dump_json()
+        event.event_end_date = end_date
+        event.approved_payload_sha256 = payload_hash(event.payload_json)
+        # Keep the existing retention deadline: correction is not a new event
+        # and must not extend retention or unexpectedly purge an old record.
+        event.revision += 1
+        event.updated_at = now
+        snapshot(db, event, "date_repair", now)
+        repaired += 1
+    return repaired
+
+
 async def purge_events(db, now):
     from studgroup.models import ImageAnalysisJob
 
+    await repair_legacy_event_dates(db, now)
     # Private findings expire with their original source, regardless of event lifetime.
     await db.execute(
         delete(GroupEventSource).where(

@@ -259,7 +259,10 @@ async def schedule(
             personal = await personal_with_group_fallback(db, group.id, user.id, start, end)
         except ValueError:
             raise ApiError("invalid_request", "Выберите период до 32 дней", 422) from None
-        result = schedule_with_group_fallback(personal, published, group)
+        selected = await subgroups.choices(db, member.id)
+        result = schedule_with_group_fallback(
+            personal, published, group, selected_subgroup_ids=selected.values()
+        )
         # Own personal weeks already belong to the requesting user. Peer
         # lessons are subgroup-matched before projection and never include
         # another student's private SDO link or course URL.
