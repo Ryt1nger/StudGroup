@@ -4,8 +4,8 @@ import { useQueryClient } from '@tanstack/react-query';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api } from '../api/queries';
 import { academicCacheOwner, canCacheAcademicQuery, restoreAcademicCache, watchAcademicCache } from '../api/academicCache';
-import { setAccessToken } from '../api/client';
-import { isApiRequestError } from '../api/errors';
+import { normalizeApiBaseUrl, setAccessToken } from '../api/client';
+import { isApiRequestError, isMaintenanceError, MAINTENANCE_EVENT } from '../api/errors';
 import { useTelegram } from '../telegram/TelegramProvider';
 
 /** `session.server_time` anchored to the monotonic clock, so a wrong phone date cannot shift it. */
@@ -20,6 +20,7 @@ function makeClock(session: SessionContext): ServerClock {
 
 export type SessionState =
   | { status: 'loading' }
+  | { status: 'maintenance' }
   | { status: 'ready'; session: SessionContext; expiresAt: string; clock: ServerClock }
   /** The page is not inside Telegram (or initData is missing). */
   | { status: 'no-telegram' }
@@ -53,7 +54,23 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     setAccessToken(null);
     async function boot() {
       if (!supportRequested && (!adapter || !adapter.initData)) {
-        setState({ status: 'no-telegram' });
+        const baseUrl = normalizeApiBaseUrl(import.meta.env.VITE_API_BASE_URL);
+        let maintenance = false;
+        if (baseUrl && !import.meta.env.DEV && import.meta.env.MODE !== 'demo') {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 3000);
+          try {
+            const response = await fetch(`${baseUrl}/service-status`, {
+              signal: controller.signal, cache: 'no-store', credentials: 'omit',
+            });
+            maintenance = response.ok && (await response.json()).maintenance === true;
+          } catch {
+            // Preserve the usual no-Telegram screen if the status endpoint is unavailable.
+          } finally {
+            clearTimeout(timer);
+          }
+        }
+        if (!cancelled) setState({ status: maintenance ? 'maintenance' : 'no-telegram' });
         return;
       }
       setState({ status: 'loading' });
@@ -90,6 +107,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         setState({ status: 'ready', session: res.session, expiresAt: res.expires_at, clock: makeClock(res.session) });
       } catch (error) {
         if (cancelled) return;
+        if (isMaintenanceError(error)) {
+          setState({ status: 'maintenance' });
+          return;
+        }
         if (isApiRequestError(error) && (error.status === 401 || error.code === 'initdata_expired' || error.code === 'initdata_invalid' || error.code === 'unauthenticated')) {
           setState({ status: 'expired' });
           return;
@@ -109,6 +130,18 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       stopWatching.current = () => undefined;
     };
   }, [adapter, attempt, queryClient]);
+
+  useEffect(() => {
+    const onMaintenance = () => {
+      stopWatching.current();
+      stopWatching.current = () => undefined;
+      setAccessToken(null);
+      queryClient.clear();
+      setState({ status: 'maintenance' });
+    };
+    window.addEventListener(MAINTENANCE_EVENT, onMaintenance);
+    return () => window.removeEventListener(MAINTENANCE_EVENT, onMaintenance);
+  }, [queryClient]);
 
   const retry = useCallback(() => setAttempt((n) => n + 1), []);
 

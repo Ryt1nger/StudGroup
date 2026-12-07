@@ -35,6 +35,18 @@ export function AccessGate({ children }: { children: ReactNode }) {
 
   if (state.status === 'loading') return <Splash />;
 
+  if (state.status === 'maintenance') {
+    return (
+      <Screen>
+        <StateView
+          icon="lock"
+          title="Сервис временно недоступен"
+          body="Мы временно приостановили работу StudGroup. Как только сервис снова станет доступен, мы сообщим вам. Спасибо за понимание!"
+        />
+      </Screen>
+    );
+  }
+
   if (state.status === 'no-telegram') {
     return <Screen><StateView icon="lock" title={ru.gate.notTelegramTitle} body={ru.gate.notTelegramBody} /></Screen>;
   }

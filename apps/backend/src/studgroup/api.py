@@ -11,6 +11,7 @@ from sqlalchemy import and_, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from studgroup.maintenance import is_owner, unavailable
 from studgroup.models import Group, Membership, ScheduleException, SchedulePattern, User, WebSession
 from studgroup.process_control import schedule_view_enabled
 from studgroup.schedule import LessonPattern, expand, week_kind
@@ -74,6 +75,8 @@ async def bootstrap(
         )
     except InvalidInitData as error:
         raise ApiError(error.code, "Откройте приложение заново из Telegram") from None
+    if settings.maintenance_mode and not is_owner(settings, identity.telegram_user_id):
+        return unavailable()
     query = insert(User).values(
         id=uuid4(),
         telegram_user_id=identity.telegram_user_id,

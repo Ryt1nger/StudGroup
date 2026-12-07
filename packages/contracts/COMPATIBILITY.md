@@ -1,5 +1,9 @@
 # Contract compatibility
 
+## Owner-only maintenance (2026-12-07)
+
+When `MAINTENANCE_MODE` is enabled, student API calls and verified student bootstrap return the existing `503 service_unavailable` error with `details.maintenance=true`. Updated clients show a dedicated blocking screen; older clients remain denied by the API. `GET /v1/service-status` exposes only the boolean maintenance state. Existing owner authorization and Telegram webhook authentication remain unchanged. No academic records are deleted.
+
 ## University freshness and opt-in refresh (0.23.1, 2026-11-16)
 
 The existing GET /ranepa-schedule returns the same required fields. Freshness and coverage fields are additive and optional in the OpenAPI contract so cached 0.23.0 clients may ignore them, while updated clients tolerate a backend which does not yet return them. last_success_at is still the latest successful timestamp for legacy use; an updated client must use oldest_required_checked_at, weeks and schedule_complete for a six-hour SLA. links_complete is independent of schedule coverage. Missing fields mean unknown, never fresh.

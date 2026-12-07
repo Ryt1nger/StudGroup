@@ -253,6 +253,9 @@ async def dispatch(db, update_value, settings):
     if not message or not sender or message.chat.type != "private" or message.chat.id != sender.id:
         return False
     chat = sender.id
+    if settings.maintenance_mode and chat != settings.bot_admin_user_id:
+        # Acknowledge the update without executing student commands during the pause.
+        return True
     if callback and (callback.data or "").startswith("sdo:"):
         from studgroup.sdo_student_notices import accept_callback
 

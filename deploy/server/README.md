@@ -178,3 +178,7 @@ No existing server configuration, Compose file, installed deploy script,
 SSH configuration or environment file is changed in this release. The image
 provides its own healthcheck. Existing deployment checks API health only;
 verify worker health separately before declaring the release successful.
+
+## Owner-only maintenance pause
+
+The VPS compose release defaults to maintenance enabled. The existing `BOT_ADMIN_USER_ID` is the only permitted Mini App identity. The authenticated webhook remains available for inbound group events and payment settlement; the durable process controls must remain disabled separately. The owner can still open the existing Mini App and web admin. To resume, set `STUDGROUP_MAINTENANCE_MODE=false` in the Compose project environment (persist it in the server's ignored .env file) and recreate the API container with the current release image. Verify `GET /v1/service-status` returns false before re-enabling individually approved background processes. Do not start all processes indiscriminately.

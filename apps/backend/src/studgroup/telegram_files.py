@@ -36,10 +36,11 @@ INLINE_TYPES = {"application/pdf", "image/jpeg", "image/png", "image/gif", "imag
 _secret = b""
 
 
-def configure(secret):
-    """Key of the link signatures; derived from the webhook secret so no new variable is needed."""
+def configure(secret, *, maintenance=False):
+    """Rotate signed links during the pause; old student links cannot fetch files."""
     global _secret
-    _secret = hashlib.sha256(b"studgroup-file-links:" + (secret or "").encode()).digest()
+    namespace = b"studgroup-owner-file-links:" if maintenance else b"studgroup-file-links:"
+    _secret = hashlib.sha256(namespace + (secret or "").encode()).digest()
 
 
 def encode(kind, size, file_id):
