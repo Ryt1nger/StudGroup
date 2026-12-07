@@ -779,14 +779,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             not settings.maintenance_mode
             or request.method == "OPTIONS"
             or not path.startswith("/v1/")
-            or path
-            in {
+            or path in {
                 "/v1/session/bootstrap",
                 "/v1/service-status",
                 "/v1/telegram/webhook",
             }
-            or path.startswith("/v1/legal/documents/")
-            or path.startswith("/v1/files/")
+            or path.startswith(("/v1/legal/documents/", "/v1/files/"))
         ):
             return await call_next(request)
         if not await owner_session(request, settings):
