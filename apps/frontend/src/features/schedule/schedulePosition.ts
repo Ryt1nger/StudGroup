@@ -16,16 +16,43 @@ export interface ScheduleExpansion {
   extra: number;
 }
 
-export function scheduleExpansions(cards: readonly ScheduleCardSize[], pxPerHour: number): ScheduleExpansion[] {
-  return cards
+/** Stack overlapping time slots at full card width; reserve their space once at the cluster end. */
+export function scheduleCardLayout(cards: readonly ScheduleCardSize[], pxPerHour: number): {
+  expansions: ScheduleExpansion[];
+  offsets: number[];
+} {
+  const expansions: ScheduleExpansion[] = [];
+  const offsets = cards.map(() => 0);
+  const ordered = cards.map((card, index) => ({ ...card, index }))
     .filter((card) => card.endMinute > card.startMinute)
-    .map((card) => ({
-      endMinute: card.endMinute,
-      // Reserve a small gap before the next lesson even for a very short slot.
-      extra: Math.max(0, card.height + 4 - ((card.endMinute - card.startMinute) * pxPerHour) / 60),
-    }))
-    .filter((item) => item.extra > 0.5)
-    .sort((a, b) => a.endMinute - b.endMinute);
+    .sort((a, b) => a.startMinute - b.startMinute || a.index - b.index);
+  let clusterStart = 0;
+  let clusterEnd = -Infinity;
+  let bottom = -Infinity;
+  const flush = () => {
+    const extra = bottom - (clusterEnd - clusterStart) * pxPerHour / 60;
+    if (extra > 0.5 && Number.isFinite(extra)) expansions.push({ endMinute: clusterEnd, extra });
+  };
+  for (const card of ordered) {
+    if (card.startMinute >= clusterEnd) {
+      flush();
+      clusterStart = card.startMinute;
+      clusterEnd = card.endMinute;
+      bottom = -Infinity;
+    } else {
+      clusterEnd = Math.max(clusterEnd, card.endMinute);
+    }
+    const nominalTop = (card.startMinute - clusterStart) * pxPerHour / 60;
+    const top = Math.max(nominalTop, bottom);
+    offsets[card.index] = top - nominalTop;
+    bottom = top + Math.max(0, card.height) + 4;
+  }
+  flush();
+  return { expansions, offsets };
+}
+
+export function scheduleExpansions(cards: readonly ScheduleCardSize[], pxPerHour: number): ScheduleExpansion[] {
+  return scheduleCardLayout(cards, pxPerHour).expansions;
 }
 
 export function scheduleY(minute: number, pxPerHour: number, expansions: readonly ScheduleExpansion[]): number {

@@ -1377,6 +1377,33 @@ def overlay_verified_public(personal, public_rows, covered_dates):
     for row in public_rows:
         by_day.setdefault(row["day"], []).append(row)
 
+    # The public timetable sometimes lists mutually exclusive subjects as
+    # separate simultaneous cards, with an explicit alternative marker on one.
+    # A complete own LK observation may select an already-visible public subject
+    # in that exact interval. Never infer a different subject from time alone.
+    public_slots = {}
+    for row in public_rows:
+        if row["day"] in dates and not row.get("cancelled"):
+            public_slots.setdefault(_choice_slot(row, configured)[:3], []).append(row)
+    selected_subjects = {}
+    for slot, variants in public_slots.items():
+        subjects = {_choice_slot(row, configured)[-1] for row in variants}
+        if len(subjects) < 2 or not any(row.get("has_alternatives") for row in variants):
+            continue
+        observed = {
+            _choice_slot(item, configured)[-1]
+            for item in own_rows
+            if _choice_slot(item, configured)[:3] == slot
+            and item.get("personal_verified")
+            and item.get("personal_complete")
+            and item.get("source_scope") not in {"common", "subgroup"}
+            and not item.get("choice_generic")
+            and not item.get("personal_only")
+            and not item.get("cancelled")
+        }
+        if len(observed) == 1 and observed <= subjects:
+            selected_subjects[slot] = next(iter(observed))
+
     def retain_preliminary(row):
         if row["day"] not in dates:
             return True
@@ -1408,6 +1435,10 @@ def overlay_verified_public(personal, public_rows, covered_dates):
 
     for row in public_rows:
         if row["day"] not in dates:
+            continue
+        occurrence = _choice_slot(row, configured)
+        selected = selected_subjects.get(occurrence[:3])
+        if selected is not None and occurrence[-1] != selected and not row.get("cancelled"):
             continue
         base = {
             **row,

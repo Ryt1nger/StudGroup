@@ -158,15 +158,30 @@ async def enqueue_week(
             due = last_retry_at is None or last_retry_at <= now
             renewed = existing.retry_reason in REVALIDATED
             can_retry = existing.failure_code != "login_failed" or force_refresh or renewed
+            # Exhausted transient source failures are not permanent account failures.
+            # Preserve the monotonically increasing attempt number (observations and
+            # notices use it as identity); after exhaustion retry at most every 12h.
+            recover_transient = (
+                existing.state == "dead_letter"
+                and existing.failure_code in {"source_unavailable", "parse_failed"}
+                and last_completed_at is not None
+                and last_completed_at <= now - REFRESH
+                and due
+            )
             if (
                 existing.state in {"succeeded", "failed", "covered", "dead_letter"}
                 and can_retry
                 and (
                     force_refresh
+                    or recover_transient
                     or ((due or urgent_refresh or renewed) and existing.state != "dead_letter")
                 )
             ):
-                retry = existing.failure_code if existing.state == "failed" else None
+                retry = (
+                    existing.failure_code
+                    if existing.state == "failed" or recover_transient
+                    else None
+                )
                 existing.state = "queued"
                 existing.priority = priority
                 existing.failure_code = None
