@@ -39,7 +39,8 @@ def test_bootstrap_refuses_verified_student(client, monkeypatch):
     settings.bot_admin_user_id = 2
     settings.telegram_bot_token = "test"
     monkeypatch.setattr(
-        "studgroup.api.verify_init_data", lambda *args, **kwargs: TelegramIdentity(1, "Student", None)
+        "studgroup.api.verify_init_data",
+        lambda *args, **kwargs: TelegramIdentity(1, "Student", None),
     )
     response = client.post("/v1/session/bootstrap", json={"init_data": "test"})
     assert response.status_code == 503

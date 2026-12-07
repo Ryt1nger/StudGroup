@@ -779,7 +779,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             not settings.maintenance_mode
             or request.method == "OPTIONS"
             or not path.startswith("/v1/")
-            or path in {
+            or path
+            in {
                 "/v1/session/bootstrap",
                 "/v1/service-status",
                 "/v1/telegram/webhook",
