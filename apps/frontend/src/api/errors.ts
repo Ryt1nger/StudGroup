@@ -32,6 +32,12 @@ export class ApiRequestError extends Error {
   }
 }
 
+export const MAINTENANCE_EVENT = 'studgroup:maintenance';
+
+export function isMaintenanceError(value: unknown): boolean {
+  return isApiRequestError(value) && value.error?.details?.maintenance === true;
+}
+
 export function isApiRequestError(value: unknown): value is ApiRequestError {
   return value instanceof ApiRequestError;
 }
@@ -69,7 +75,9 @@ export async function unwrap<T>(request: Promise<FieldsResult<T>>): Promise<T> {
   }
   if (!result.response) throw new ApiRequestError('network', null, null);
   if (result.error !== undefined || !result.response.ok) {
-    throw new ApiRequestError('http', result.response?.status ?? null, parseApiError(result.error));
+    const error = new ApiRequestError('http', result.response?.status ?? null, parseApiError(result.error));
+    if (isMaintenanceError(error)) window.dispatchEvent(new Event(MAINTENANCE_EVENT));
+    throw error;
   }
   if (result.data === undefined) throw new ApiRequestError('http', result.response.status, null);
   return result.data;

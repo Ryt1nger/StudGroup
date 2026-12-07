@@ -273,9 +273,11 @@ async def validate_pre_checkout(db: AsyncSession, query, settings) -> bool:
 
 
 async def answer_pre_checkout(db, query, settings):
-    allowed = await validate_pre_checkout(db, query, settings)
+    allowed = not settings.maintenance_mode and await validate_pre_checkout(db, query, settings)
     data = {"pre_checkout_query_id": query.id, "ok": allowed}
-    if not allowed:
+    if settings.maintenance_mode:
+        data["error_message"] = "StudGroup временно недоступен. Оплата приостановлена."
+    elif not allowed:
         data["error_message"] = "Счёт устарел или недоступен. Откройте новый через StudGroup."
     result = await telegram_request(settings, "answerPreCheckoutQuery", data)
     if result.get("ok") is not True:

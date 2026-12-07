@@ -29,6 +29,7 @@ services:
     env_file: /etc/studgroup/backend.env
     environment:
       REDIS_URL: redis://redis:6379/0
+      MAINTENANCE_MODE: ${STUDGROUP_MAINTENANCE_MODE:-true}
     depends_on:
       redis:
         condition: service_healthy

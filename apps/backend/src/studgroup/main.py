@@ -32,6 +32,7 @@ from studgroup.api import ApiError, router
 from studgroup.card_edit import router as card_edit_router
 from studgroup.homework import router as homework_router
 from studgroup.ingestion import router as ingestion_router
+from studgroup.maintenance import owner_session, unavailable
 from studgroup.notifications import router as notifications_router
 from studgroup.profile import router as profile_router
 from studgroup.request_db_telemetry import (
@@ -58,6 +59,7 @@ class Settings(BaseSettings):
     database_pool_timeout: int | None = Field(default=None, ge=1, le=60)
     # Stage-5 verification gate. When enabled, no startup writes or background loops run.
     cutover_read_only: bool = False
+    maintenance_mode: bool = False
     redis_url: str = "redis://localhost:6379/0"
     webapp_origin: str = "http://localhost:5173"
     telegram_bot_token: str = ""
@@ -653,7 +655,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="StudGroup", version="0.1.0", lifespan=lifespan)
     app.state.settings = settings
     app.state.owner_http_telemetry = RequestTelemetry()
-    configure_file_links(settings.telegram_webhook_secret)
+    configure_file_links(settings.telegram_webhook_secret, maintenance=settings.maintenance_mode)
 
     # Bounded diagnostic for the real Mini App cold path. Never log auth data,
     # request bodies, tokens, identifiers or query strings: only static routes.
@@ -769,6 +771,34 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 response.status_code,
             )
         return response
+
+    @app.middleware("http")
+    async def maintenance_gate(request, call_next):
+        path = request.url.path
+        if (
+            not settings.maintenance_mode
+            or request.method == "OPTIONS"
+            or not path.startswith("/v1/")
+            or path
+            in {
+                "/v1/session/bootstrap",
+                "/v1/service-status",
+                "/v1/telegram/webhook",
+            }
+            or path.startswith("/v1/legal/documents/")
+            or path.startswith("/v1/files/")
+        ):
+            return await call_next(request)
+        if not await owner_session(request, settings):
+            return unavailable()
+        return await call_next(request)
+
+    @app.get("/v1/service-status", include_in_schema=False)
+    async def service_status():
+        return JSONResponse(
+            {"maintenance": settings.maintenance_mode},
+            headers={"Cache-Control": "no-store"},
+        )
 
     app.include_router(router)
     app.include_router(admin_dashboard_router)
