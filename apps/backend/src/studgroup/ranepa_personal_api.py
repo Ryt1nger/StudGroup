@@ -43,6 +43,7 @@ async def my_ranepa_schedule(
                 "choice_generic",
                 "choice_slot",
                 "personal_only",
+                "alternative_slot",
             }
         }
         for row in personal_student_rows(response)

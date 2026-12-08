@@ -180,10 +180,35 @@ def _remembered_choice(personal, row):
     }
 
 
+def _collapse_unresolved_public_alternatives(rows, configured):
+    """Expose one explicitly unresolved occurrence, not several mandatory lessons.
+
+    The raw source retains every candidate. Only the personal read projection
+    combines alternatives; no invented teacher, room, link or subject is chosen.
+    """
+    alternatives = {}
+    ordinary = []
+    for row in rows:
+        if row.get("alternative_slot") and not row.get("cancelled"):
+            alternatives.setdefault(_choice_slot(row, configured)[:3], []).append(row)
+        else:
+            ordinary.append(row)
+    for variants in alternatives.values():
+        names = sorted({row["subject"] for row in variants}, key=str.casefold)
+        if len({_choice_name(name, configured) for name in names}) < 2:
+            ordinary.extend(variants)
+            continue
+        slot = _generic_choice(variants[0])
+        slot["subject"] = "Уточняется: " + " / ".join(names)
+        slot["schedule_source"] = "public"
+        ordinary.append(slot)
+    return ordinary
+
+
 def personal_student_rows(personal, additional=()):
     """Choose one verified account-local variant, never a peer's private details."""
     configured = personal.get("choice_subjects", ())
-    rows = list(personal["lessons"])
+    rows = _collapse_unresolved_public_alternatives(personal["lessons"], configured)
     groups = {}
     for row in [*rows, *additional]:
         groups.setdefault(_choice_slot(row, configured), []).append(row)
@@ -1386,6 +1411,7 @@ def overlay_verified_public(personal, public_rows, covered_dates):
         if row["day"] in dates and not row.get("cancelled"):
             public_slots.setdefault(_choice_slot(row, configured)[:3], []).append(row)
     selected_subjects = {}
+    unresolved_slots = set()
     for slot, variants in public_slots.items():
         subjects = {_choice_slot(row, configured)[-1] for row in variants}
         if len(subjects) < 2 or not any(row.get("has_alternatives") for row in variants):
@@ -1403,6 +1429,8 @@ def overlay_verified_public(personal, public_rows, covered_dates):
         }
         if len(observed) == 1 and observed <= subjects:
             selected_subjects[slot] = next(iter(observed))
+        else:
+            unresolved_slots.add(slot)
 
     def retain_preliminary(row):
         if row["day"] not in dates:
@@ -1506,6 +1534,8 @@ def overlay_verified_public(personal, public_rows, covered_dates):
                     base["online_url"] = meeting
                 if course and _safe_course(course) and base.get("room") == "СДО":
                     base["course_url"] = course
+        if occurrence[:3] in unresolved_slots and not base.get("cancelled"):
+            base["alternative_slot"] = True
         result.append(base)
     covered = set(personal.get("covered_dates", ())) | dates
     return {

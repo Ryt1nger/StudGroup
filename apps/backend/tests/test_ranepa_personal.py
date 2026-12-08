@@ -1621,3 +1621,55 @@ def test_public_simultaneous_alternatives_use_only_exact_complete_own_observatio
         personal, [{**history, "has_alternatives": False}, culture], [history["day"]]
     )
     assert len(result["lessons"]) == 2
+
+
+def test_unresolved_public_alternatives_have_one_honest_student_slot():
+    from studgroup.ranepa_personal import overlay_verified_public, personal_student_rows
+
+    day = "2026-12-01"
+    history = {
+        "day": day,
+        "starts": "09:00:00",
+        "ends": "10:20:00",
+        "subject": "История России",
+        "teacher": "Иванов",
+        "room": "305",
+        "has_alternatives": True,
+    }
+    culture = {
+        **history,
+        "subject": "Культура личности и общества",
+        "teacher": "Колодкин",
+        "room": "Актовый зал",
+        "has_alternatives": False,
+    }
+    personal = {"start": date(2026, 12, 1), "end": date(2026, 12, 1), "lessons": []}
+    for rows in ([history, culture], [culture, history]):
+        raw = overlay_verified_public(personal, rows, [day])
+        assert len(raw["lessons"]) == 2  # Do not destroy source facts.
+        result = personal_student_rows(raw)
+        assert len(result) == 1
+        assert result[0]["subject"] == "Уточняется: История России / Культура личности и общества"
+        assert result[0]["teacher"] is None
+        assert result[0]["room"] is None
+        assert result[0]["online_url"] is None
+        assert result[0]["course_url"] is None
+        group = SimpleNamespace(timezone="Europe/Moscow", first_week_anchor=None)
+        projected = schedule_projection(raw, group)
+        assert len(projected["lessons"]) == 1
+        assert projected["lessons"][0]["subject"] == result[0]["subject"]
+        published = {"lessons": [], "selected_week": None}
+        merged = schedule_with_group_fallback(raw, published, group)
+        assert len(merged["lessons"]) == 1
+
+    # A complete own LK observation wins over arbitrary public ordering.
+    for row in (history, culture):
+        personal["lessons"] = [{**row, "personal_verified": True, "personal_complete": True}]
+        result = personal_student_rows(overlay_verified_public(personal, [history, culture], [day]))
+        assert len(result) == 1
+        assert result[0]["subject"] == row["subject"]
+
+    # An unmarked parallel event is not evidence of mutually exclusive choices.
+    personal["lessons"] = []
+    unmarked = [{**history, "has_alternatives": False}, culture]
+    assert len(personal_student_rows(overlay_verified_public(personal, unmarked, [day]))) == 2
