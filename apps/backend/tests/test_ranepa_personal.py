@@ -1658,7 +1658,7 @@ def test_unresolved_public_alternatives_have_one_honest_student_slot():
         projected = schedule_projection(raw, group)
         assert len(projected["lessons"]) == 1
         assert projected["lessons"][0]["subject"] == result[0]["subject"]
-        published = {"lessons": []}
+        published = {"lessons": [], "selected_week": None}
         merged = schedule_with_group_fallback(raw, published, group)
         assert len(merged["lessons"]) == 1
 
