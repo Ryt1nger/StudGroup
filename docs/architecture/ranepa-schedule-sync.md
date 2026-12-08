@@ -391,3 +391,7 @@ LK и завершение с количеством недель/занятий
 фактическом начале и результате контрольной группы не чаще одного
 раза в 15 минут (ошибки дополнительно дедуплицируются по группе);
 само сканирование не замедляется. Никаких новых сервисов или env.
+
+### Alternative subjects in one public interval
+
+When the verified public schedule explicitly marks alternatives and lists multiple distinct subjects in the exact same interval, a complete, identity-verified own LK observation selects the matching published subject. Otherwise the student projection emits one neutral unresolved occurrence naming the alternatives, without invented room, teacher or links. Raw source rows remain intact. Never choose by source order, another student's account, or time alone. Unmarked parallel lessons remain separate because exclusivity is not proven. The same projection is used for Today, Schedule and lesson details.
