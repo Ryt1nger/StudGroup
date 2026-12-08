@@ -1623,7 +1623,6 @@ def test_public_simultaneous_alternatives_use_only_exact_complete_own_observatio
     assert len(result["lessons"]) == 2
 
 
-
 def test_unresolved_public_alternatives_have_one_honest_student_slot():
     from studgroup.ranepa_personal import overlay_verified_public, personal_student_rows
 
@@ -1655,6 +1654,13 @@ def test_unresolved_public_alternatives_have_one_honest_student_slot():
         assert result[0]["room"] is None
         assert result[0]["online_url"] is None
         assert result[0]["course_url"] is None
+        group = SimpleNamespace(timezone="Europe/Moscow", first_week_anchor=None)
+        projected = schedule_projection(raw, group)
+        assert len(projected["lessons"]) == 1
+        assert projected["lessons"][0]["subject"] == result[0]["subject"]
+        published = {"lessons": []}
+        merged = schedule_with_group_fallback(raw, published, group)
+        assert len(merged["lessons"]) == 1
 
     # A complete own LK observation wins over arbitrary public ordering.
     for row in (history, culture):
