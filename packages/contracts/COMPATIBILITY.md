@@ -1,5 +1,9 @@
 # Contract compatibility
 
+## Core-only branch (0.24.0, 2026-12-14)
+
+Breaking change approved for the retired WebApp. GET /onboarding, PUT /onboarding/progress and POST /onboarding/complete are removed. A missing route is not proof of consent or membership. The bot keeps its own admission flow. Historical schemas and SQL migrations remain intact. No replacement endpoints are provided here.
+
 ## Owner-only maintenance (2026-12-07)
 
 When `MAINTENANCE_MODE` is enabled, student API calls and verified student bootstrap return the existing `503 service_unavailable` error with `details.maintenance=true`. Updated clients show a dedicated blocking screen; older clients remain denied by the API. `GET /v1/service-status` exposes only the boolean maintenance state. Existing owner authorization and Telegram webhook authentication remain unchanged. No academic records are deleted.

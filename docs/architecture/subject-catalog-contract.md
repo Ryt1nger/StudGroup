@@ -55,7 +55,7 @@
 
 - каталог C+ (`SubjectEntry.id` — строка с UUID);
 - проекция карточки (`projection.py`: `Homework.subject_id`);
-- ручные карточки старосты, импорт, `local_preview`, `processing`, `review_import`;
+- ручные карточки старосты, импорт, `processing`, `review_import`;
 - студенческий API (`student_cards.py`, `subjects.py`): для предмета с карточками берётся
   `min(Homework.subject_id)`, для предмета без карточек — та же `subject_uuid`.
 

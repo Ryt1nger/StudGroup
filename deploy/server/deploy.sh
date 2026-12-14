@@ -44,8 +44,6 @@ deploy_sha() {
     "import urllib.request; r=urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=15); raise SystemExit(0 if r.status == 200 else 1)"
   curl --fail --silent --show-error --max-time 20 \
     https://api.109-237-97-85.sslip.io/health >/dev/null
-  curl --fail --silent --show-error --max-time 20 \
-    https://app.109-237-97-85.sslip.io/ >/dev/null
 }
 
 if deploy_sha "$target"; then

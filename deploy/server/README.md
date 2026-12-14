@@ -1,8 +1,6 @@
-# Production runtime on the StudGroup VPS
+# StudGroup server (core-only branch)
 
-This Compose project runs the StudGroup API, its operational Redis queue, and a Caddy image that
-serves the production frontend on the VPS.
-PostgreSQL/Supabase and YDB remain managed external services and are never copied into this stack.
+Deployment is suspended. The Caddy image retains only the API proxy. The commands below document the historical environment and must not be used to publish the intermediate tree.
 
 ## Required host state
 
@@ -23,17 +21,7 @@ docker compose -f deploy/server/compose.yml build caddy
 docker compose -f deploy/server/compose.yml up -d redis api caddy
 ```
 
-The normal path is automated: a successful `Backend` workflow for `main` triggers
-`.github/workflows/deploy-vps.yml`. Its restricted SSH key can invoke only
-`deploy/server/deploy-wrapper.sh`, which passes the original request to `deploy.sh`; the server
-validates the exact current `origin/main` SHA, serializes
-deploys, runs health checks, and rolls back to the previous SHA if verification fails. Manual
-commands above are the recovery path, not the routine release process.
-
-Validate `docker compose ps`, `/health`, `/ready`, HTTPS, logs, and external dependencies before
-changing the Telegram webhook or starting any batch SDO processing. The temporary public endpoints
-are `https://api.109-237-97-85.sslip.io` and `https://app.109-237-97-85.sslip.io`. Paid AI stays off
-until separately approved.
+The deployment workflow is disabled in this branch. The current VPS still serves its previously deployed revision.
 
 ## Rollback
 
