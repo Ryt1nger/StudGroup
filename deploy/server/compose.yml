@@ -51,8 +51,6 @@ services:
     build:
       context: ../..
       dockerfile: deploy/server/Caddy.Dockerfile
-      args:
-        VITE_API_BASE_URL: https://api.109-237-97-85.sslip.io/v1
     image: studgroup-caddy:${STUDGROUP_IMAGE_TAG:-latest}
     restart: unless-stopped
     ports:

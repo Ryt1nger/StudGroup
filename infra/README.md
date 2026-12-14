@@ -42,13 +42,7 @@ runs `uv sync --frozen --no-dev`. The current Render start command does not run
 Alembic; apply and verify migrations against the US project before deploying API
 code that requires them.
 
-Static site build: repository root; `corepack pnpm install --frozen-lockfile
-&& corepack pnpm --filter @studgroup/frontend build`; publish `apps/frontend/dist`.
-Do not run `corepack enable` on Render: `/usr/bin` is read-only.
-The `/*` → `/index.html` Rewrite is configured. Both services reached `live`;
-API `/health` and `/ready` return 200 with PostgreSQL connected. Frontend `/`,
-`/today`, `/tasks` and `/deadlines` return HTML/200. CORS accepts the frontend
-origin; unauthenticated homework requests return 401. The database's external
+The legacy static client is no longer built here. The database's external
 IP allowlist is empty; do not weaken it merely to query through hosted MCP.
 The approved private import committed 3,065 text messages, 14 reviewed homework
 records, 15 academic events and 40 schedule records. Only the explicitly supplied

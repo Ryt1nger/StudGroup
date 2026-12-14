@@ -1,9 +1,10 @@
-name: Frontend
+name: Contract drift
 
 on:
   pull_request:
     paths:
-      - 'apps/frontend/**'
+      - 'package.json'
+      - 'pnpm-workspace.yaml'
       - 'packages/contracts/**'
       - 'packages/shared-types/**'
       - 'pnpm-lock.yaml'
@@ -32,12 +33,4 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @studgroup/shared-types check:drift
-      - run: pnpm --filter @studgroup/frontend check
-      - run: pnpm --filter @studgroup/frontend exec playwright install --with-deps chromium
-      - run: pnpm --filter @studgroup/frontend exec playwright test --workers=1
-      - uses: actions/upload-artifact@v4
-        if: failure()
-        with:
-          name: frontend-browser-diagnostics
-          path: apps/frontend/test-results
-          retention-days: 7
+      - run: pnpm --filter @studgroup/shared-types exec tsc --noEmit

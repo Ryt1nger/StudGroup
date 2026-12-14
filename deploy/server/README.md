@@ -1,8 +1,6 @@
-# Production runtime on the StudGroup VPS
+# StudGroup server (core-only branch)
 
-This Compose project runs the StudGroup API, its operational Redis queue, and a Caddy image that
-serves the production frontend on the VPS.
-PostgreSQL/Supabase and YDB remain managed external services and are never copied into this stack.
+Deployment is suspended. The Caddy image retains only the API proxy. The commands below document the historical environment and must not be used to publish the intermediate tree.
 
 ## Required host state
 

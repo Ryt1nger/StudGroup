@@ -2,8 +2,7 @@
 
 StudGroup is a Telegram bot and WebApp that turns group-chat messages, files, and schedule changes into structured academic information and useful notifications.
 
-Public mock-data demo: **[open StudGroup WebApp](https://ryt1nger.github.io/StudGroup/)**.
-The demo is isolated from the production backend and does not require a Telegram account.
+This branch contains the server and shared contracts only. See [integration boundaries](docs/core-cleanup/INTEGRATION_MAP.md). Do not deploy this intermediate revision.
 
 ## Team
 
@@ -18,7 +17,6 @@ The product owner makes the final decision on scope, priorities, and acceptance.
 ```text
 apps/
   backend/          Backend, Telegram bot, AI pipeline, payments
-  frontend/         Telegram WebApp
 packages/
   contracts/        OpenAPI and shared API schemas
   shared-types/     Generated or framework-neutral shared types
@@ -48,6 +46,4 @@ These Markdown files are canonical. Each specification is a living document and 
 
 Historical product documents, including `StudGroup documentation v0.3`, are obsolete and must not be reviewed, reconciled, copied into the repository, or used for implementation. Mockups describe visual intent only and cannot redefine product behavior.
 
-The current implementation milestone is the first vertical slice: a Telegram text message becomes a sourced homework card visible in the WebApp.
-
-Frontend Stage 0 handoff for Claude: [Claude frontend brief](docs/workflow/claude-frontend-stage-0-brief.md).
+The old WebApp has been retired. Use the published server projections and shared schemas as integration references.
