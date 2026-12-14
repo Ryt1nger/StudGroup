@@ -435,20 +435,6 @@ Start local PostgreSQL and Redis from the repository root with
 localhost. Set `WEBAPP_ORIGIN` to the actual frontend origin. No Telegram or AI
 credentials are needed for unit tests. `/ready` returns 503 until dependencies
 are reachable; `/health` remains a process liveness check.
-# Local preview: deadline refresh and one test week
-
-To update the existing isolated review database without reseeding or losing personal marks:
-
-```sh
-python -m studgroup.local_preview ../../tmp/real-preview '/Users/a1111/Desktop/чаты/ChatExport_БИ 1.2.zip' --refresh-deadlines --repeat-next-week
-```
-
-Run from `apps/backend` with its virtual environment. The repeat flag explicitly copies
-only 5–11 October to 12–18 October 2026 in this test dataset; reruns do not duplicate
-lessons. It is not an approved production timetable. Relative deadlines are recomputed
-from source timestamps, and missing deadlines use the next subject lesson only within
-known coverage. Historical missing weeks remain unknown. No additional DeepSeek call is
-made. Existing personal completion is preserved; changed deadlines increment revisions.
 # Reviewed archive and control points
 
 The isolated test can apply private evidence decisions with:

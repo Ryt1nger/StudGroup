@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: StudGroup Slice 1 API
-  version: 0.23.1
+  version: 0.24.0
   description: >-
     Contract for the first live vertical slice. Prepared frontend sections are
     intentionally absent until their backend behavior is implemented.
@@ -11,7 +11,6 @@ servers:
 security:
   - bearerAuth: []
 tags:
-  - name: Onboarding
   - name: Legal
   - name: Schedule
   - name: Session
@@ -33,54 +32,6 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/LegalStatus" }
         "401": { $ref: "#/components/responses/Unauthorized" }
-  /onboarding:
-    get:
-      tags: [Onboarding]
-      operationId: getOnboardingState
-      summary: Resume first-run setup for the active membership
-      responses:
-        "200":
-          description: Saved membership progress and group context
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/OnboardingState" }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "403": { $ref: "#/components/responses/Forbidden" }
-  /onboarding/progress:
-    put:
-      tags: [Onboarding]
-      operationId: saveOnboardingProgress
-      summary: Save an allowed step transition for the active membership
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/OnboardingProgressRequest" }
-      responses:
-        "200":
-          description: Persisted step; completed memberships remain complete
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/OnboardingProgressResponse" }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "403": { $ref: "#/components/responses/Forbidden" }
-        "422": { $ref: "#/components/responses/InvalidRequest" }
-        "503": { $ref: "#/components/responses/ServiceUnavailable" }
-  /onboarding/complete:
-    post:
-      tags: [Onboarding]
-      operationId: completeOnboarding
-      summary: Complete setup after profile, subgroup and mandatory legal checks
-      responses:
-        "200":
-          description: Membership setup complete
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/OnboardingProgressResponse" }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "403": { $ref: "#/components/responses/Forbidden" }
-        "422": { $ref: "#/components/responses/InvalidRequest" }
-        "503": { $ref: "#/components/responses/ServiceUnavailable" }
   /cards/{kind}/{card_id}/materials:
     parameters:
       - { name: kind, in: path, required: true, schema: { type: string, enum: [homework, deadline] } }
