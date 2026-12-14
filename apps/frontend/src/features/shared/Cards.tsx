@@ -2,7 +2,7 @@ import clsx from 'clsx';
 import type { KeyboardEvent, MouseEvent } from 'react';
 import { useNavigate } from 'react-router';
 import type { AcademicDeadline, HomeworkSummary, LessonOccurrence } from '@studgroup/shared-types';
-import { addDays, dayKey, formatShortDate, formatTime, plural, whenLabel } from '../../lib/format';
+import { dayKey, formatShortDate, formatTime, plural, whenLabel } from '../../lib/format';
 import { subjectStyle } from '../../lib/subjectColor';
 import { SubjectMark } from '../../ui/SubjectMark';
 import { useReadySession } from '../../session/SessionProvider';
@@ -166,8 +166,4 @@ export function LessonRow({ lesson, timeZone, nowMs, showDate = false }: { lesso
       </div>
     </article>
   );
-}
-
-export function tomorrowKey(nowMs: number, timeZone: string): string {
-  return addDays(dayKey(nowMs, timeZone), 1);
 }

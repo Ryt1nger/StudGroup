@@ -28,17 +28,6 @@ export function formatLongDay(iso: string, timeZone: string): string {
   return `${fmt({ day: 'numeric', month: 'long' })}, ${fmt({ weekday: 'long' })}`;
 }
 
-export interface DayParts {
-  day: string;
-  month: string;
-}
-/** "02" / "ОКТ" parts for the date tile. */
-export function formatDateTile(iso: string, timeZone: string): DayParts {
-  const day = new Intl.DateTimeFormat(LOCALE, { timeZone, day: '2-digit' }).format(new Date(iso));
-  const month = new Intl.DateTimeFormat(LOCALE, { timeZone, month: 'short' }).format(new Date(iso)).replace('.', '');
-  return { day, month: month.toUpperCase() };
-}
-
 export type RelativeDay = 'today' | 'tomorrow' | 'other';
 
 export function relativeDay(iso: string, nowMs: number, timeZone: string): RelativeDay {
@@ -77,15 +66,6 @@ export function weekRangeForDayKey(today: string): { start: string; end: string 
   const weekday = new Date(Date.UTC(y, m - 1, d)).getUTCDay(); // 0 = Sunday
   const sinceMonday = (weekday + 6) % 7;
   return { start: addDays(today, -sinceMonday), end: addDays(today, 6 - sinceMonday) };
-}
-
-/** "Пятница, 2 октября" for a YYYY-MM-DD key. */
-export function formatDayKey(key: string): string {
-  const [y, m, d] = key.split('-').map(Number) as [number, number, number];
-  const date = new Date(Date.UTC(y, m - 1, d, 12));
-  const fmt = (o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat(LOCALE, { timeZone: 'UTC', ...o }).format(date);
-  const weekday = fmt({ weekday: 'long' });
-  return `${weekday.charAt(0).toUpperCase()}${weekday.slice(1)}, ${fmt({ day: 'numeric', month: 'long' })}`;
 }
 
 export { addDays };
