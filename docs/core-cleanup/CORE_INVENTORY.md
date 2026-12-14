@@ -19,15 +19,15 @@
 2. runtime и worker используют analysis.dispatch.dispatch_next. Сохранены все маршруты, включая processing.process_next, analysis.shadow_worker и analysis.package_worker. Выбор зависит от конфигурации группы и флагов legacy_engine_enabled и new_engine_enabled.
 3. analysis.context, batching, package_run, photo_reading и image_evidence готовят контекст и доказательства. ai, analysis.provider, contract_prompt и contracts задают обращение к модели и структуру ответа. Сохранены deepseek_model, image_analysis_mode, лимиты, клиент и настройки повторов.
 4. analysis.output_adapter, validation, normalization, resolver, duplicate_guard, deadline_policy и deadline_application участвуют в разборе, проверке и определении сроков. analysis.writer.apply_validated_batch, publication и projection.project_item связывают результат с источником и проекцией.
-5. student_cards.published_projection, projected_sources, homework, group_event_api и api предоставляют данные со ссылками на источники, датами и статусами. Защищены также packages/contracts, packages/shared-types и используемые клиентские представления. Это перечень связей разных режимов, не единая обязательная последовательность для всех событий.
+5. student_cards.published_projection, projected_sources, homework, group_event_api и api предоставляют данные со ссылками на источники, датами и статусами. Защищены также packages/contracts, packages/shared-types для действующих серверных операций. Это перечень связей разных режимов, не единая обязательная последовательность для всех событий.
 
 ## Инфраструктура и совместимость
 
-deploy/server/compose.yml описывает api, redis, caddy и ranepa-worker. В infra/compose.pilot.yaml есть отдельные Celery worker и beat. Сохранены обе конфигурации, Dockerfile, Dockerfile.ranepa-worker, pyproject.toml, uv.lock, 72 файла в migrations/versions, фикстуры и схемы. Сохранены database_url, database_ca_file, redis_url и настройки фоновых пулов. Значения не выгружались. Статические ссылки не доказывают, какая конфигурация развёрнута.
+deploy/server/compose.yml описывает api, redis, caddy и ranepa-worker. В infra/compose.pilot.yaml есть отдельные Celery worker и beat. В VPS-конфигурации Caddy оставлен только API-прокси. Сохранены, Dockerfile, Dockerfile.ranepa-worker, pyproject.toml, uv.lock, 72 файла в migrations/versions, фикстуры и схемы. Сохранены database_url, database_ca_file, redis_url и настройки фоновых пулов. Значения не выгружались. Статические ссылки не доказывают, какая конфигурация развёрнута.
 
 ## Граф внутренних импортов
 
-198 файлов Python, 785 уникальных пар модулей. Для каждого файла собраны явные import studgroup.X и from studgroup.X import, включая локальные импорты внутри функций. Последний столбец показывает число достижимых модулей без самого узла, включая прямые связи. Циклы учтены один раз. Не раскрываются связи внутри закрытой области CAPTCHA. Относительные, динамические и конфигурационные вызовы не входят в счётчик. Ноль не служит основанием для удаления.
+Разобраны AST 197 файлов Python. Найдено 775 уникальных рёбер для явных абсолютных импортов studgroup.X, в том числе внутри функций. Крайний столбец учитывает транзитивные связи без повторов и самого узла. Закрытая область, динамические загрузчики и импорты вида from studgroup import X не включены. Отсутствие ребра не доказывает автономность.
 
 | Модуль | Прямые импорты | Достижимо |
 |---|---|---:|
@@ -156,14 +156,13 @@ deploy/server/compose.yml описывает api, redis, caddy и ranepa-worker.
 | `ingestion` | `ai_schedule`, `api`, `billing`, `billing_manual`, `bot_admin`, `bot_panels`, `group_structure`, `models`, `online_lessons` | 155 |
 | `legal` | `api`, `models`, `profile`, `ranepa_crawl_jobs`, `ranepa_credential_store`, `ranepa_personal`, `sdo_student_notices` | 155 |
 | `lesson_archive` | `api` | 155 |
-| `local_preview` | `api`, `chat_export`, `deadlines`, `main`, `models`, `security`, `subject_identity` | 157 |
 | `main` | `academic_deadlines`, `admin_bot_monitor`, `admin_dashboard`, `admin_insights`, `admin_telemetry`, `admin_visuals`, `analysis.canary_finder`, `analysis.first_schedule`, `analysis.pilot_access`, `analysis.shadow_worker`, `analysis.wave_preflight`, `analysis.wave_results`, `api`, `bot_admin`, `cabinet_schedule_api`, `cabinet_schedule_worker`, `cabinet_vision_budget_bootstrap`, `cabinet_vision_budget_topup`, `card_edit`, `group_event_api`, `homework`, `image_review_api`, `ingestion`, `legal`, `maintenance`, `notifications`, `onboarding`, `online_lessons`, `process_runtime`, `processing`, `processing_diagnostics`, `profile`, `ranepa_personal_api`, `ranepa_schedule_api`, `request_db_telemetry`, `reviewed_publication`, `runtime`, `staff_api`, `subgroup_api`, `subjects`, `support_session`, `telegram_files` | 155 |
 | `maintenance` | `models`, `security`, `support_session` | 3 |
 | `materials` | `models`, `telegram_files` | 155 |
 | `migration_calendar` | `schedule` | 1 |
 | `models` | — | 0 |
 | `notifications` | `api`, `homework`, `models` | 155 |
-| `onboarding` | `api`, `legal`, `models` | 155 |
+| `onboarding` | — | 0 |
 | `online_lessons` | `api`, `deadlines`, `models`, `notifications` | 155 |
 | `owner_updates` | `models` | 1 |
 | `pagination` | `api` | 155 |

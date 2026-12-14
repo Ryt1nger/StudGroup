@@ -28,7 +28,6 @@ jobs:
           from urllib.request import Request, urlopen
 
           api = os.environ["API"].rstrip("/")
-          api_v1 = api + "/v1"
           web = os.environ["WEB"].rstrip("/")
           landing = os.environ["LANDING"].rstrip("/")
           failures = []
@@ -81,34 +80,6 @@ jobs:
 
           for path in ("/admin/", "/admin/app.js", "/admin/style.css"):
               get("admin" + path, api + path)
-          frontend = get("frontend", web + "/")
-          if frontend:
-              import re
-              entry = re.search(r'<script[^>]+src="(/assets/[^"]+\.js)"', frontend[2].decode("utf-8", "replace"))
-              if not entry:
-                  print("frontend-bundle: FAIL no entry JS found")
-                  failures.append("frontend-entry-js")
-              else:
-                  bundle = get("frontend-bundle", web + entry.group(1))
-                  if bundle:
-                      print("frontend-bundle-bytes:", len(bundle[2]))
-                      urls = re.findall(rb'https?://[a-zA-Z0-9._:-]+', bundle[2])
-                      render_hosts = sorted({u.decode("ascii", "replace") for u in urls if b"onrender.com" in u})
-                      print("frontend-render-hosts:", render_hosts[:15])
-                      print("frontend-api-url-present:", api_v1.encode() in bundle[2])
-                      if api_v1.encode() not in bundle[2]:
-                          all_assets = bundle[2].decode("utf-8", "replace")
-                          candidates = sorted(set(re.findall(r'[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{6,}\.js', all_assets)))
-                          print("frontend-chunk-candidate-count:", len(candidates))
-                          matches = []
-                          for filename in candidates[:40]:
-                              chunk = get("asset:" + filename, web + "/assets/" + filename, expected=(200, 404))
-                              if chunk and chunk[0] == 200 and api_v1.encode() in chunk[2]:
-                                  matches.append(filename)
-                          print("frontend-api-url-in-chunks:", matches[:8])
-                          if not matches:
-                              print("frontend-api-url: FAIL new Render URL not found in entry or candidate chunks")
-                              failures.append("frontend-api-url")
           get("landing", landing + "/")
 
           unauthorized = get("admin-auth", api + "/v1/admin/dashboard", expected=(401, 403))
